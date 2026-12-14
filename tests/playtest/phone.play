@@ -1,0 +1,24 @@
+# viewport 390x844@1
+# First-time phone player: read the title, Play, the intro, one finger roof, the storm, the result.
+until 300 Guardian Sketch
+frames 80
+save 01-title
+touch =▶ Play
+until 150 =Start
+frames 25
+save 02-setup
+touch =Start
+until 180 520 ink
+frames 25
+save 03-page
+swipe 35% 52% 64% 52% 28
+frames 20
+save 04-drawn
+touch =Release
+frames 50
+save 05-storm
+frames 330
+save 05b-cheer
+until 120 Total
+frames 20
+save 06-results

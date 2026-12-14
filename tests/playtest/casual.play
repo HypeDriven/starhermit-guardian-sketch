@@ -1,0 +1,28 @@
+# viewport 1280x720@1
+# Casual two-minute player: Play, one roof, watch the storm, then the next stage's door.
+until 300 Guardian Sketch
+frames 50
+save 01-title
+click =▶ Play
+until 120 =Start
+frames 15
+save 02-setup
+click =Start
+until 150 520 ink
+frames 12
+save 03-page
+drag 38% 69% 61% 69% 20
+frames 15
+save 04-drawn
+click =Release
+frames 45
+save 05-storm
+frames 335
+save 05b-cheer
+until 120 Total
+frames 20
+save 06-results
+click =Next level
+until 150 Twin Clouds
+frames 20
+save 07-next

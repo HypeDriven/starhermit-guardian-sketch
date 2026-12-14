@@ -35,16 +35,16 @@ import { bindingLabel, requestRebind } from "starhermit:input";
 import * as draw from "starhermit:draw";
 import * as ui from "starhermit:ui";
 import { TextureLoader, type Texture } from "starhermit:scene";
-import { Content as C, type Cfg, type HazardType } from "./classic.ts";
+import { Content as C, type Cfg, type HazardType, type Shield } from "./classic.ts";
 import { tr } from "./i18n.ts";
 import * as platform from "./platform.ts";
 import * as render from "./render.ts";
 import {
-  app, canHint, canUndo, cfgName, closeOverlay, copyInvite, copySeed, doRelease, firstUncompletedJourney, hazardName, inkLeft,
+  app, workshop, openWorkshop, workshopMoveWisp, workshopInk, workshopAdd, workshopShift, workshopRemove, workshopCode, workshopPlay, workshopSave, shelfCodes, shelfRemove, shelfAdd, playCode, copyCode, pasteCode, stormHazardType, canHint, canUndo, cfgName, closeOverlay, copyInvite, copySeed, doRelease, draftMessage, firstUncompletedJourney, hazardName, hintLabel, inkLeft,
   lessonCount, modalOpen, modeMeta, newPracticeSeed, nextDailyText, nextLevel, openDaily, openLearn, openOverlay, openSetup, openStorm,
-  pauseGame, pen, progress, quitToTitle, refreshScores, resetSave, restartLevel, resumeGame, scoreBoards, sess, setTheme, settings,
+  pauseGame, pen, progress, quitToTitle, refreshScores, resetSave, restartLevel, resumeGame, revealOtherShields, saveShield, scoreBoards, sess, setTheme, settings,
   showHintNow, signIn, skipPlayback, startFromSetup, startJourneyLevel, startLesson, startPractice, syncLine, today, toTitle, topOverlay,
-  totalStars, undoStroke, unlockedTheme, objectiveText,
+  setTool, toolName, totalStars, undoStroke, unlockedTheme, objectiveText, watchSavedShield,
 } from "./main.ts";
 import { COLORS } from "./style.ts";
 
@@ -176,6 +176,7 @@ function titleScreen(L: Layout): void {
     ["btn-practice", tr("Practice"), () => openOverlay("practice", "btn-practice-start")],
     ["btn-challenges", tr("Challenges"), () => openOverlay("challenges")],
     ["btn-storm", tr("Tempest Stand"), openStorm],
+    ["btn-workshop", tr("Storm workshop"), openWorkshop],
     ["btn-learn", tr("Learn"), openLearn],
     ["btn-help", tr("Help"), () => openOverlay("help", "btn-help-close")],
     ["btn-settings", tr("Settings"), () => openOverlay("settings", "btn-settings-done")],
@@ -194,12 +195,14 @@ function titleScreen(L: Layout): void {
     const gap = L.phone || L.shortLand ? 8 : 11;
     button({ id: "btn-play", text: "▶ " + tr("Play"), style: ["btn", "btn-primary", "btn-big"], act: () => startJourneyLevel(firstUncompletedJourney()) }, w);
     const cw = (w - 2 * gap) / 3;
-    for (let r = 0; r < 3; r++) {
+    for (let r = 0; r < Math.ceil(nav.length / 3); r++) {
       ui.row(`title-grid-r${r}`, () => {
-        for (const [id, text, act] of nav.slice(r * 3, r * 3 + 3)) button({ id, text, act, style: ["btn", { padding: { start: 6, end: 6, top: 10, bottom: 10 } }] }, cw);
+        const row = nav.slice(r * 3, r * 3 + 3);
+        for (const [id, text, act] of row) button({ id, text, act, style: ["btn", { padding: { start: 6, end: 6, top: 10, bottom: 10 } }] }, row.length === 1 ? w : cw);
       }, { spacing: gap });
     }
     const acct: Btn[] = [];
+    if (app.hasSavedShield) acct.push({ id: "btn-watch-shield", text: tr("Watch saved shield"), act: watchSavedShield });
     if (!platform.signedIn()) acct.push({ id: "btn-signin", text: tr("starhermit.signIn"), act: signIn });
     else if (platform.inviteLink()) acct.push({ id: "btn-invite", text: tr("starhermit.invite"), act: copyInvite });
     if (acct.length) flow("title-account", acct, w);
@@ -238,11 +241,14 @@ function trayButtons(): Btn[] {
   const list: Btn[] = [];
   const st = s.state;
   if (app.phase === "active" && st.phase === "draw") {
+    for (const kind of st.cfg.ink.kinds && st.cfg.ink.kinds.length > 1 ? st.cfg.ink.kinds : []) {
+      list.push({ id: "btn-tool-" + kind, text: toolName(kind), style: ["btn", "btn-tray"], selected: app.tool === kind, act: () => setTool(kind) });
+    }
     list.push({ id: "btn-release", text: tr("Release"), style: ["btn", "btn-primary", "btn-tray"], act: doRelease });
     if (canUndo()) list.push({ id: "btn-undo", text: tr("Undo"), style: ["btn", "btn-tray"], act: undoStroke });
-    if (canHint()) list.push({ id: "btn-hint", text: tr("Hint"), style: ["btn", "btn-tray"], disabled: app.hintPending, act: showHintNow });
+    if (canHint()) list.push({ id: "btn-hint", text: hintLabel(), style: ["btn", "btn-tray"], disabled: app.hintPending, act: showHintNow });
   }
-  if (app.phase === "resolving") list.push({ id: "btn-skip", text: tr("Skip ⏩"), style: ["btn", "btn-tray"], act: skipPlayback });
+  if (app.phase === "resolving" && app.holdFrames === 0) list.push({ id: "btn-skip", text: tr("Skip ⏩"), style: ["btn", "btn-tray"], act: skipPlayback });
   if (app.phase === "active" || app.phase === "resolving") list.push({ id: "btn-pause", text: tr("❚❚ Pause"), style: ["btn", "btn-ghost", "btn-tray"], act: pauseGame });
   return list;
 }
@@ -256,9 +262,12 @@ function hud(L: Layout): void {
     const gw = L.shortLand ? 110 : L.phone ? 130 : Math.max(140, Math.min(240, L.lw * 0.22));
     ui.place("hud-left", { anchor: "top-start", x: pad, y: pad * 0.6 }, () => {
       const ow = Math.min(L.lw - 2 * pad - (app.phase === "resolving" ? 90 : 0), 640);
-      ui.column("hud-objective-pill", () => para(objectiveText(), ow - 20, "hud-objective", "hud-objective"), { style: "hud-pill" });
+      ui.column("hud-objective-pill", () => para(app.watchingShield ? cfgName(s.cfg) : objectiveText(), ow - 20, "hud-objective", "hud-objective"), { style: "hud-pill" });
       ui.progress(st.cfg.ink.budget ? Math.max(0, Math.min(1, inkLeft() / st.cfg.ink.budget)) : 0, gw);
       ui.style(__l10nStyle("ink-label")).id("hud-ink").label(tr("{ink} ink · {strokes} strokes", { ink: Math.round(inkLeft()), strokes: st.cfg.ink.maxStrokes - st.strokes.length }));
+      if (app.phase === "resolving" && app.blocksLive > 0) ui.style(__l10nStyle("hud-countdown")).id("hud-blocks").label(tr("Blocks") + " " + app.blocksLive);
+      const draft = draftMessage();
+      if (draft) para(draft, ow - 20, "ink-label", "hud-stroke-length");
     }, { spacing: 6 });
     if (app.phase === "resolving" && render.isPlaying()) {
       const left = (st.cfg.simTicks / 60) * (1 - render.traceProgress());
@@ -371,6 +380,7 @@ function dialogs(L: Layout): void {
     case "scores": scoresDialog(L); break;
     case "results": resultsDialog(L); break;
     case "reset": resetDialog(L); break;
+    case "workshop": workshopDialog(L); break;
   }
 }
 function legend(id: string, types: HazardType[], w: number): void {
@@ -407,6 +417,8 @@ function setupDialog(L: Layout): void {
       tr("Storm length: {s} seconds", { s: (cfg.simTicks / 60).toFixed(0) }),
       tr("Creatures to protect: {n}", { n: cfg.creatures.length }),
     ];
+    if (cfg.goal) items.push(tr("Reach the gold star to win"));
+    if (cfg.ink.kinds) items.push(tr("Ink types: {list}", { list: cfg.ink.kinds.map((k) => toolName(k)).join(", ") }));
     if (cfg.par) items.push(tr("Par: ★★ at {two} · ★★★ at {three}", { two: cfg.par.score2, three: cfg.par.score3 }));
     items.push(tr("Assists: undo {undo} · hint {hint}", { undo: cfg.mechanics.undo ? tr("on") : tr("off"), hint: cfg.mechanics.hint ? tr("on") : tr("off") }));
     ui.column("setup-rules", () => items.forEach((t, i) => para("• " + t, w - 10, "bullet", `setup-rule-${i}`)), { spacing: 3, padding: { start: 6 } });
@@ -474,6 +486,55 @@ function challengesDialog(L: Layout): void {
       })) { closeOverlay("challenges"); openSetup(cfg); }
     });
   }, () => closeOverlay(), (w) => flow("challenges-buttons", [{ id: "btn-challenges-back", text: tr("Back"), act: () => closeOverlay("challenges") }], w));
+}
+function workshopDialog(L: Layout): void {
+  const spec = workshop.spec;
+  dialogFrame("overlay-workshop", L, 600, (w) => {
+    heading("h2", tr("Storm workshop"), w, "workshop-title");
+    section("w-editor", tr("Your storm"), w, () => {
+      const stepper = (id: string, label: string, minus: () => void, plus: () => void): void => {
+        ui.row(`w-${id}`, () => {
+          button({ id: `btn-w-${id}-minus`, text: "◀", tooltip: tr("Move left"), act: minus }, 52);
+          ui.style(__l10nStyle({ width: w - 140, text: { align: "center" } })).id(`w-${id}-label`).label(label);
+          button({ id: `btn-w-${id}-plus`, text: "▶", tooltip: tr("Move right"), act: plus }, 52);
+        }, { spacing: 8, align: "center" });
+      };
+      stepper("wisp", tr("Wisp at {x}", { x: spec.cx }), () => workshopMoveWisp(-20), () => workshopMoveWisp(20));
+      stepper("ink", tr("Ink: {n}", { n: spec.budget }), () => workshopInk(-50), () => workshopInk(50));
+      spec.hazards.forEach((h, i) => {
+        stepper(`h${i}`, tr("{hazard} at {x}", { hazard: hazardName(stormHazardType(h.t)), x: h.x }), () => workshopShift(i, -20), () => workshopShift(i, 20));
+        button({ id: `btn-w-h${i}-remove`, text: tr("Remove") + " ✕", act: () => workshopRemove(i) }, w);
+      });
+      const full = spec.hazards.length >= 6;
+      flow("w-add", (["d", "p", "e", "g"] as const).map((t) => ({
+        id: `btn-w-add-${t}`, text: tr("Add {hazard}", { hazard: hazardName(stormHazardType(t)) }), disabled: full, act: () => workshopAdd(t),
+      })), w);
+      flow("w-actions", [
+        { id: "btn-w-play", text: tr("Play this storm"), style: ["btn", "btn-primary"], act: workshopPlay },
+        { id: "btn-w-save", text: tr("Save to shelf"), act: workshopSave },
+        { id: "btn-w-copy", text: tr("Copy code"), act: () => { const c = workshopCode(); if (c) copyCode(c); } },
+      ], w);
+    });
+    section("w-shelf", tr("Shelf"), w, () => {
+      shelfCodes().forEach((e, i) => {
+        const name = e.pick ? tr(e.pick) : tr("Your storm {n}", { n: i - C.SHELF_PICKS.length + 1 });
+        ui.column(`shelf-${i}`, () => {
+          ui.style(__l10nStyle("ch-name")).id(`shelf-${i}-name`).label(name);
+          flow(`shelf-${i}-buttons`, [
+            { id: `btn-shelf-${i}-play`, text: tr("Play"), style: ["btn", "btn-primary"], act: () => { playCode(e.code); } },
+            { id: `btn-shelf-${i}-copy`, text: tr("Copy code"), act: () => copyCode(e.code) },
+            ...(e.pick ? [] : [{ id: `btn-shelf-${i}-remove`, text: tr("Remove"), act: () => shelfRemove(e.code) }]),
+          ], w - 12, 8);
+        }, { spacing: 4, width: w });
+      });
+      para(tr("Paste a storm code"), w, "note", "w-paste-label");
+      workshop.paste = ui.textField("w-paste", workshop.paste, { maxChars: 60, width: w });
+      flow("w-paste-buttons", [
+        { id: "btn-w-paste", text: tr("Paste"), act: pasteCode },
+        { id: "btn-w-addcode", text: tr("Add code"), act: () => { shelfAdd(workshop.paste); workshop.paste = ""; } },
+      ], w);
+    });
+  }, () => closeOverlay(), (w) => flow("workshop-buttons", [{ id: "btn-workshop-back", text: tr("Back"), act: () => closeOverlay("workshop") }], w));
 }
 function pauseDialog(L: Layout): void {
   dialogFrame("overlay-pause", L, 380, (w) => {
@@ -546,6 +607,49 @@ function resetDialog(L: Layout): void {
     ], w);
   });
 }
+function shieldExamples(cfg: Cfg, shields: Shield[], width: number): void {
+  if (!shields.length) {
+    para(tr("No hint available"), width, "note", "results-shields-empty");
+    return;
+  }
+  const cardWidth = Math.min(170, (width - 16) / shields.length);
+  const cardHeight = Math.round(cardWidth * 0.78);
+  ui.row("results-shields", () => {
+    shields.forEach((shield, i) => {
+      ui.column(`results-shield-${i}`, () => {
+        const label = `${i + 1} · ${tr("Ink")} ${shield.ink}`;
+        ui.id(`shield-drawing-${i}`).widget("", {
+          role: "none", size: { width: cardWidth, height: cardHeight },
+          draw: (r) => {
+            // Fit the card to the ink and the wisps. A full-page thumbnail leaves the roof a hairline.
+            let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+            const take = (x: number, y: number): void => {
+              x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y);
+            };
+            for (const wisp of cfg.creatures) { take(wisp.x - wisp.r, wisp.y - wisp.r); take(wisp.x + wisp.r, wisp.y + wisp.r); }
+            for (const stroke of shield.strokes) for (const p of stroke.pts) take(p[0]!, p[1]!);
+            if (!Number.isFinite(x0)) { x0 = 0; y0 = 0; x1 = cfg.world?.w ?? 1000; y1 = cfg.world?.h ?? 700; }
+            const pad = 28;
+            x0 -= pad; y0 -= pad; x1 += pad; y1 += pad;
+            const bw = Math.max(48, x1 - x0), bh = Math.max(48, y1 - y0);
+            const sx = (position: number) => r.x + (position - x0) * r.width / bw;
+            const sy = (position: number) => r.y + (y1 - position) * r.height / bh;
+            const strokeW = Math.max(3, r.width / 28);
+            for (const wisp of cfg.creatures) draw.circle(sx(wisp.x), sy(wisp.y), Math.max(5, wisp.r * r.width / bw), COLORS.inkFill);
+            for (const stroke of shield.strokes) {
+              for (let index = 1; index < stroke.pts.length; index++) {
+                const [ax, ay] = stroke.pts[index - 1]!;
+                const [bx, by] = stroke.pts[index]!;
+                draw.line(sx(ax), sy(ay), sx(bx), sy(by), COLORS.paperFg, strokeW);
+              }
+            }
+          },
+        });
+        para(label, cardWidth, "note", `shield-ink-${i}`);
+      }, { width: cardWidth, align: "center" });
+    });
+  }, { spacing: 8, width, justify: "center" });
+}
 function resultsDialog(L: Layout): void {
   const r = app.results;
   const s = sess;
@@ -553,6 +657,7 @@ function resultsDialog(L: Layout): void {
   const st = s.state;
   dialogFrame("overlay-results", L, 560, (w) => {
     heading("h2", r.headline(), w, "results-headline");
+    if (r.otherShields !== null) shieldExamples(s.cfg, r.otherShields, w);
     const artH = Math.min(L.lh * (L.shortLand ? 0.14 : 0.22), w * 0.36);
     art("results-art", r.won ? resultArt.saved : resultArt.hit, w, artH, "result-art");
     ui.column("results-stars-row", () => ui.style(__l10nStyle("big-stars")).id("results-stars").label(stars(r.stars), { tooltip: tr("{n} stars", { n: r.stars }) }), { width: w, align: "center" });
@@ -574,6 +679,8 @@ function resultsDialog(L: Layout): void {
     if (app.lb) para(tr(LB_LINE[app.lb.state], { rank: app.lb.rank ?? "" }), w, "note", "results-lb");
   }, null, (w) => {
     const btns: Btn[] = [{ id: "btn-results-retry", text: tr("Retry"), act: restartLevel }];
+    if (st.trace && st.strokes.length) btns.push({ id: "btn-save-shield", text: tr(r.shieldKept ? "Shield kept" : "Keep shield"), disabled: r.shieldKept, act: saveShield });
+    if (r.won && r.otherShields === null) btns.push({ id: "btn-results-shields", text: tr("Show shield"), act: revealOtherShields });
     if (r.canNext) btns.push({ id: "btn-results-next", text: tr("Next level"), style: ["btn", "btn-primary"], act: nextLevel });
     if (s.mode === "storm" || s.mode === "daily") btns.push({ id: "btn-copy-seed", text: tr("Copy seed"), act: copySeed });
     btns.push({ id: "btn-results-back", text: tr("Back"), act: toTitle });
@@ -590,6 +697,8 @@ function helpDialog(L: Layout): void {
       [tr("Release"), tr("When your defenses are ready, press Release. The storm plays out and the wisps must stay untouched.")],
       [tr("Ink"), tr("Shorter barriers leave unspent ink, which becomes bonus points when you win.")],
       [tr("Scoring"), tr("Score = survival + endurance + blocks + clearance + ink bonus. Beat par marks for ★★ and ★★★.")],
+      [tr("Special ink"), tr("Hinge ink swings from its first point, rope ink hangs from it, and rocket ink flies along its line. Pick one in the tray.")],
+      [tr("Gold star"), tr("On star pages Wisp falls and slides. Steer it onto the star with ink and keep it untouched.")],
     ];
     for (let i = 0; i < cards.length; i += cols) {
       ui.row(`help-r${i}`, () => {

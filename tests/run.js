@@ -78,6 +78,67 @@ section('rules: creation and legality');
 }
 
 /* ---------------- rules: terminal states & scoring ---------------- */
+section('rules: closed loop challenge');
+{
+  const cfg = Content.CHALLENGES.find((challenge) => challenge.closedLoop);
+  const start = Rules.createGame(cfg);
+  const loop = [[416,140], [584,140], [584,14], [416,14], [421,132]];
+  ok(Rules.applyCommand(start, { type: 'release' }).reason === Rules.INVALID.LOOP, 'waits for a loop before release');
+  ok(!Rules.legalActions(start).some((action) => action.type === 'release'), 'release unavailable before the loop');
+  ok(Rules.checkStroke(start, loop.slice(0, -1)) === Rules.INVALID.LOOP, 'rejects an open shield');
+  ok(Rules.checkStroke(start, [[416,140], [584,14], [490,14], [584,140], [416,140]]) === Rules.INVALID.LOOP, 'rejects a crossed outline');
+  const drawing = Rules.applyCommand(start, { type: 'stroke', points: loop }).state;
+  ok(drawing.strokes.length === 1, 'accepts a reachable endpoint');
+  ok(JSON.stringify(drawing.strokes[0].pts.at(-1)) === JSON.stringify(loop[0]), 'snaps the closing endpoint before collision resolution');
+  ok(Rules.checkStroke(start, [...loop.slice(0, 4), loop[0], [416,154]]) === null, 'allows a little pen travel after closing the loop');
+  ok(Rules.checkStroke(drawing, loop) === Rules.INVALID.STROKE_LIMIT, 'limits the player to one loop');
+  const release = Rules.applyCommand(drawing, { type: 'release' });
+  ok(release.state.terminal?.won, 'closed loop protects Wisp through the storm');
+  const hint = Rules.hint(start);
+  ok(hint?.wouldWin && hint.strokes.length === 1, 'hint uses the real single-loop rules');
+}
+
+// Reference wins for the pages that use moving ink or a star (hint and the plain roof only draw walls).
+const SOLUTIONS = {
+  c8: ['hinge', [[360, 296], [360, 86]], [[620, 296], [620, 86]]],
+  c9: ['rope', [[420, 296], [400, 126]], [[580, 296], [540, 126]]],
+  c10: ['rocket', [[60, 540], [100, 500]]],
+  c11: ['wall', [[220, 420], [420, 300]]],
+  c12: ['hinge', [[60, 380], [180, 540]]],
+  c13: ['rocket', [[60, 140], [100, 220]]]
+};
+function solutionCommands(id) {
+  const [kind, ...lines] = SOLUTIONS[id];
+  return lines.map((points) => ({ type: 'stroke', kind, points })).concat([{ type: 'release' }]);
+}
+
+section('rules: moving ink and stars');
+{
+  for (const id of Object.keys(SOLUTIONS)) {
+    const cfg = Content.CHALLENGES.find((c) => c.id === id);
+    const first = playToEnd(cfg, solutionCommands(id));
+    const again = playToEnd(cfg, solutionCommands(id));
+    ok(first.state.terminal && first.state.terminal.won, id + ' reference solution wins');
+    ok(first.hashes.join() === again.hashes.join(), id + ' replays to identical hashes');
+    ok(first.state.trace && first.state.trace.extra && first.state.trace.extra.length > 10, id + ' records moving bodies in the trace');
+    const idle = playToEnd(cfg, [{ type: 'release' }]).state;
+    ok(!idle.terminal.won, id + ' is not won by doing nothing');
+    const back = Rules.deserialize(Rules.serialize(first.state));
+    ok(back.strokes.length === first.state.strokes.length && back.strokes.every((st, k) => st.kind === first.state.strokes[k].kind), id + ' serializes with its stroke kinds');
+  }
+  const star = Content.CHALLENGES.find((c) => c.id === 'c11');
+  const missed = playToEnd(star, [{ type: 'release' }]).state;
+  ok(missed.terminal.reason === Rules.TERMINAL.MISSED_STAR, 'a safe wisp that never reaches the star loses as star-missed');
+  const hinge = Content.CHALLENGES.find((c) => c.id === 'c8');
+  const sh = Rules.createGame(hinge);
+  ok(Rules.applyCommand(sh, { type: 'stroke', points: [[100, 100], [200, 100]] }).reason === Rules.INVALID.KIND, 'a plain wall is refused on a hinge-only page');
+  ok(Rules.applyCommand(sh, { type: 'stroke', kind: 'rocket', points: [[100, 100], [200, 100]] }).reason === Rules.INVALID.KIND, 'a tool the page does not offer is refused');
+  ok(Rules.validateCommandShape({ type: 'stroke', kind: 'laser', points: [[1, 1], [20, 20]] }) === Rules.INVALID.KIND, 'unknown stroke kind fails the shape check');
+  const plain = Rules.createGame(Content.JOURNEY[0]);
+  ok(Rules.applyCommand(plain, { type: 'stroke', kind: 'hinge', points: [[100, 100], [200, 100]] }).reason === Rules.INVALID.KIND, 'hinge ink is refused on ordinary pages');
+  ok(!('kind' in Rules.applyCommand(plain, { type: 'stroke', kind: 'wall', points: [[100, 100], [200, 100]] }).state.strokes[0]), 'wall strokes keep the original state shape');
+}
+
 section('rules: terminal states and scoring');
 {
   const cfg = Content.JOURNEY[0];
@@ -209,6 +270,15 @@ section('hints use the real rules pipeline');
   }
   const rel = Rules.applyCommand(st, { type: 'release' });
   ok(rel.state.terminal && rel.state.terminal.won, 'following the hint wins');
+  const savedHash = Rules.hashState(rel.state);
+  const alternatives = Rules.otherShields(rel.state);
+  const drawings = alternatives.map(shield => JSON.stringify(shield.strokes.map(stroke => stroke.pts)));
+  ok(alternatives.length === 3 && new Set(drawings).size === 3, 'results show three different shields');
+  ok(!drawings.includes(JSON.stringify(st.strokes.map(stroke => stroke.pts))), 'results omit the shield just played');
+  ok(alternatives.every(shield => playToEnd(Content.JOURNEY[0], [
+    ...shield.strokes.map(stroke => ({ type: 'stroke', points: stroke.pts })), { type: 'release' },
+  ]).state.terminal.won), 'every suggested shield saves the wisp on the same storm');
+  ok(Rules.hashState(rel.state) === savedHash && Rules.otherShields(st).length === 0, 'examples preserve the recorded result and stay hidden in play');
 }
 
 /* ---------------- content validation ---------------- */
@@ -237,7 +307,8 @@ section('content: structure, reachability, bounded duration');
     const s = Rules.createGame(cfg);
     const hint = Rules.hint(s);
     let wins = !!(hint && hint.wouldWin);
-    if (!wins) {
+    if (SOLUTIONS[cfg.id]) wins = !!playToEnd(cfg, solutionCommands(cfg.id)).state.terminal.won;
+    else if (!wins) {
       const roof = playToEnd(cfg, autoSolveCommands(s)).state;
       wins = !!(roof.terminal && roof.terminal.won);
     }

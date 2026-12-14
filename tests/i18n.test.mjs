@@ -23,6 +23,8 @@ function contentKeys() {
   const storm = Content.makeStorm(1); keys.push(storm.name, storm.intro);
   keys.push(Content.dailyConfig('2026-10-16').intro);
   for (const l of Content.tutorialLessons()) keys.push(l.title, l.text);
+  for (const pick of Content.SHELF_PICKS) keys.push(pick.name);
+  keys.push(Content.makeCustom({ cx: 500, budget: 600, hazards: [{ t: 'd', x: 500 }] }).intro);
   for (const a of Content.ACHIEVEMENTS) keys.push(a.name, a.desc);
   return keys;
 }

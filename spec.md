@@ -1,6 +1,6 @@
 # Guardian Sketch — running game design document
 
-**Status:** shipped on the StarHermit engine 1.55.0 (host API 1.55); this document describes the game as it runs today (present tense). Anything the design wants that the code does not yet do is listed in the final section only.
+**Status:** implemented on StarHermit 1.62.0 (host API 1.62).
 
 ## 1. Overview
 
@@ -19,7 +19,7 @@ File map (everything that ships or matters):
 
 | Path | Responsibility |
 |---|---|
-| `starhermit.txt` | Manifest: `launch=index.html`, `engine.api=1`, `engine.entry=native/main.ts`, `engine.version=1.55.0`, `engine.minor=55`, capabilities `platform,storage,clipboard`, `server=score-script.js`, the actions (`control.*`, `engine.gamepad.*`, `engine.group.*`) |
+| `starhermit.txt` | Manifest: `launch=index.html`, `engine.api=1`, `engine.entry=native/main.ts`, `engine.version=1.62.0`, `engine.minor=62`, capabilities `platform,storage,clipboard`, `server=score-script.js`, the actions (`control.*`, `engine.gamepad.*`, `engine.group.*`) |
 | `index.html`, `starhermit-files.json` | The engine's web loader and file index, written by `npm run package` (`starhermit package --web .`); never edited by hand |
 | `native/main.ts` | Entry: app state (title → setup → drawing ⇄ paused → storm ⇄ paused → results), the command log and state hashes, undo by replay, pointer / touch / keyboard-pen / gamepad input, storm cues, progression, stars, bests, achievements, local board, posting scores, lessons, toasts, captions, the board state panel; time by fixed steps (60 a second) |
 | `native/screens.ts` | Every screen and dialog in `starhermit:ui`, layouts by window size |
@@ -56,9 +56,11 @@ Guardian Sketch is about the moment a pencil line becomes a wall. The player is 
 
 **First 60 seconds (as implemented):** the title screen shows the key art, one dominant **Play** button and nine secondary buttons. Play opens the setup panel for journey stage 1 "First Drops", which states the intro line ("Drops fall straight onto Wisp. Draw one line above it, then release the storm."), the hazard legend, ink budget (520, 3 strokes), storm length (6 s), par marks and assists. Start drops the player onto the page with the HUD objective "Protect Wisp — draw barriers, then Release". Dragging anywhere on the page draws an amber ghost line that solidifies into black ink on release; the ink gauge shrinks live. Release plays the storm; the results panel explains the score component by component. The **Learn** button offers five one-rule lessons (draw, hold the line, mind the ink, roofs and angles, undo/hint) each of which requires the player to perform the action.
 
-**Session shape:** 3–8 journey stages in a row (each under a minute), or one daily plus a Tempest Stand attempt. Retry is one tap from results; the next stage is one tap when the previous one earned a star.
+**Session shape:** 3–8 journey stages in a row (each under a minute), or one daily plus a Tempest Stand attempt. Retry is one tap from results; the next stage is one tap when the previous one earned a star. On a clear, **Show shield** reveals alternate drawings that survived the same storm in the rules simulator, with their ink costs.
 
-**Emotional beat:** the held breath between pressing Release and the last drop sliding off the barrier — then the burst of golden shards and the chime when the wisp is still standing. Losses are quick and legible ("Hit at 2.3s") so the retry is immediate.
+**Keep shield** saves the drawing and the exact storm on this device, replacing the previous kept drawing. **Watch saved shield** on the title screen replays that storm without awarding progress or posting a score.
+
+**Emotional beat:** the held breath between pressing Release and the last drop sliding off the barrier. A blocked drop leaves a dark ring on the ink, the wisp perks up, and the HUD counts Blocks as they land. When the storm ends the drops leave the page, the wisp hops under a wide halo with a burst of golden shards and the chime, the objective pill shows the stars just earned, and the results card opens on the next beat (immediately when Reduce motion is on, and immediately on a loss). Losses are quick and legible ("Hit at 2.3s") so the retry is immediate. Show shield draws each alternate line large, fitted to the ink and the wisp, so the shapes can be compared.
 
 ## 4. Core loop and rules contract
 
@@ -70,19 +72,26 @@ All rules live in `js/rules.js`; nothing else mutates state. The state object is
 - Creatures ("wisps"): circles `{x, y, r}`; authored as `wisp(x)` = radius 30 at y 60. One or two per stage.
 - Obstacles ("ledges"): thick segments `{x1,y1,x2,y2,th}` (default 18) that are solid but do not count as barriers.
 - Emitters: `{x, y, dx, dy, speed, r, start, every, count, grav, rest, type}`. `dx,dy` is normalised; a hazard spawns at `tick >= start` every `every` ticks until `count` have spawned. Four types with authored factories in `content.js`: `rain` (drops, speed 30 down, r 15, rest 0.1), `slinger` (pebbles aimed at a point, speed 520, low gravity 0.12), `ember` (r 13, rest 0.75 — bouncy), `gale` (horizontal wisps, speed 400, gravity 0.1).
-- Ink: `{budget, maxStrokes, thickness}` (thickness always 12; barrier radius 6).
+- Ink: `{budget, maxStrokes, thickness, kinds?}` (thickness always 12; barrier radius 6). `kinds` lists the ink types a page offers (`wall`, `hinge`, `rope`, `rocket`); a page without it offers only `wall`, and its state keeps the original shape.
+- Goal star: an optional `cfg.goal = {x, y, r}` (default r 34). On a page with a star the wisps are bodies: they fall under gravity, slide on ledges and wall ink, bounce off the floor and side walls, and are pushed by hinge and rope ink and by rockets. The page is won when no hazard touches a wisp and a wisp's centre has been within `r` of the star at some tick.
 - `simTicks`: 360 (6 s) or 420 (7 s) for authored stages, 720 (12 s) for Tempest Stand; clamped to 60–1800.
 
 ### Legal actions (`legalActions`, `checkStroke`, `sanitizeStroke`)
 
-Phase `draw` allows `stroke`, `release`, `resign`. A stroke is rejected with one of: `malformed-command`, `too-many-points` (> 160), `out-of-bounds` (any point outside the page plus a 24-unit pad), `stroke-too-short` (fewer than 2 points after dedupe, or length < 10), `stroke-limit`, `ink-exhausted` (rounded length > remaining ink). After Release the phase is `done` and every command returns `game-ended`.
+Phase `draw` allows `stroke`, `release`, `resign`. A `stroke` command may carry `kind` (absent means `wall`); a kind the page does not offer is rejected with `tool-not-allowed`, and the state records `kind` on the stroke only when it is not `wall`. A stroke is rejected with one of: `malformed-command`, `too-many-points` (> 160), `out-of-bounds` (any point outside the page plus a 24-unit pad), `stroke-too-short` (fewer than 2 points after dedupe, or length < 10), `stroke-limit`, `ink-exhausted` (rounded length > remaining ink). After Release the phase is `done` and every command returns `game-ended`.
 
 ### Resolution order (`applyCommand`, `runSimulation`)
 
 1. `stroke`: sanitise, push `{pts, len}`, `inkUsed += len`, `tick++`, record `atMs` quantised to 100 ms. Emits `{type:'stroke', len, remaining, strokes}`.
-2. `release`: `phase = 'done'`, run the simulation from `cfg` + `strokes` only. Each tick at 60 Hz: (a) spawns in emitter order; (b) for each hazard in spawn order: gravity, integrate, collide against obstacles then stroke segments in stable order (push-out plus reflection with restitution and 0.5 % tangential friction), floor and walls, despawn check, then creature overlap; (c) every second tick a trace frame `[id, x, y]` is recorded. The first creature overlap ends the storm at that tick.
-3. Events emitted: `spawn`, `block` (first barrier contact per hazard), `bounce` (obstacle contact), `hit`, then `win` or `lose`.
+2. `release`: `phase = 'done'`, run the simulation from `cfg` + `strokes` only. Each tick at 60 Hz: (0) moving ink steps (below) and, on a star page, the wisps; (a) spawns in emitter order; (b) for each hazard in spawn order: gravity, integrate, collide against obstacles then wall-stroke segments in stable order (push-out plus reflection with restitution and 0.5 % tangential friction), then hinge and rope chains and rockets, floor and walls, despawn check, then creature overlap; (c) every second tick a trace frame `[id, x, y]` is recorded. The first creature overlap ends the storm at that tick.
+3. Events emitted: `spawn`, `block` (first barrier contact per hazard, from any ink kind), `bounce` (obstacle contact), `star` (a wisp first reaches the star), `hit`, then `win` or `lose`.
 4. `resign`: terminal `resigned`, score zeroed.
+
+Moving ink (all deterministic, stored in the trace's `extra` frames for playback only):
+
+- **Hinge** ink is a stiff chain of nodes every 22 units from the stroke, pinned at its first point; the rest swings under half gravity and rests on ledges and wall ink. **Rope** ink is the same chain with only neighbour links, so it hangs loose.
+- **Rocket** ink is a 14-unit body at the stroke's first point aimed at its last. It ignites after 24 ticks, thrusts for 40 ticks, then falls; it is six times heavier than a hazard (three times a wisp), and shoves what it meets.
+- Hazards that touch a chain or rocket count as blocked, like a wall.
 
 Only `+ - * /` and `Math.sqrt` are used in the physics, so replays agree across JS engines.
 
@@ -100,15 +109,15 @@ Worked example (journey 1, one flat 340-unit line above the wisp, all 8 drops bl
 
 ### Terminal states and tie-breaks
 
-`survived` (won), `creature-hit`, `resigned`. Leaderboard order (`GSStore.sortEntries`, mirrored by `server.js compareEntries`): won before lost, higher score, fewer invalid actions, lower `durationMs`, then session id string.
+`survived` (won), `star-missed` (nothing hit the wisps, but none reached the star), `creature-hit`, `resigned`. Leaderboard order (`GSStore.sortEntries`, mirrored by `server.js compareEntries`): won before lost, higher score, fewer invalid actions, lower `durationMs`, then session id string.
 
 ### RNG and seeding (`js/rng.js`)
 
-One 32-bit master seed per config. `streams(seed)` derives three mulberry32 streams by XOR tag: rules (content layout), decor (wisp idle phase), av (pitch variants). Authored stages carry fixed seeds (j01 = 101 … j40 = 140, challenges 501–506). Daily seed = FNV-1a of `guardian-sketch-daily-v1-YYYY-MM-DD`; Tempest Stand seed = FNV-1a of `storm-YYYY-MM-DD`; practice seeds are random and shown to the player. The simulation itself consumes no randomness.
+One 32-bit master seed per config. `streams(seed)` derives three mulberry32 streams by XOR tag: rules (content layout), decor (wisp idle phase), av (pitch variants). Authored stages carry fixed seeds (j01 = 101 … j40 = 140, challenges 501–513). Daily seed = FNV-1a of `guardian-sketch-daily-v1-YYYY-MM-DD`; Tempest Stand seed = FNV-1a of `storm-YYYY-MM-DD`; practice seeds are random and shown to the player. The simulation itself consumes no randomness.
 
 ### Undo and hints
 
-Undo (`native/main.ts undoStroke`) rebuilds the state by replaying the command log minus the last stroke, so hashes stay consistent. Hint (`rules.js hint`) tries roughly 20 candidate shields (flat bars at three heights and widths, two peaked roofs, side walls beside each wisp) through the real `applyCommand`/`release` pipeline, then all ordered pairs when no single stroke wins, and returns the cheapest winning combination or the longest-surviving single stroke. The search runs on a script worker (`native/hint-worker.js`) so it never stalls a frame; the game's thread runs it only if the worker cannot start. Both are gated by `cfg.mechanics`.
+Undo (`native/main.ts undoStroke`) rebuilds the state by replaying the command log minus the last stroke, so hashes stay consistent. Hint shades the part of the page where a shield could hold. **Show shield** reveals the suggested ink line without adding it to the page. Drawing or undoing a stroke clears the suggestion. The script worker tests candidate shields through the real storm rules and shares the same answer between both hint steps. Both assists are gated by `cfg.mechanics`.
 
 ## 5. Modes and progression
 
@@ -118,9 +127,14 @@ Undo (`native/main.ts undoStroke`) rebuilds the state by replaying the command l
 | Journey | Title **Journey** | 40 authored stages, unlocked one at a time by earning a star on the previous one; 5 mastery stages (10, 20, 30, 33, 40) combine mechanics | undo + hint | `journey-<id>` |
 | Daily | Title **Daily** | One immutable config per UTC day from `dailyConfig`; 7-day rotation of layouts (twin rain, rain + ember, rain + slinger, two wisps, rain + gale, ember pair, heavy trio); theme rotates by day | undo + hint | `daily-<date>` |
 | Practice | Title **Practice** | Gentle / Steady / Tempest presets around a random centre; seed shown, "New seed" button | undo + hint | none |
-| Challenges | Title **Challenges** | 6 fixed-seed constraints: One Line (1 stroke), Stingy Ink (280), Crossfire, Twins, Downpour (7 s), Gale Alley (no hints) | per challenge | `challenge-<id>` |
+| Challenges | Title **Challenges** | 13 fixed-seed pages: One Line (1 stroke), Stingy Ink (280), Crossfire, Twins, Downpour (7 s), Gale Alley (no hints), Closed Loop (one joined outline); six pages of special ink and the gold star (below) | per challenge | `challenge-<id>` |
+| Storm workshop | Title **Storm workshop** | Place a wisp, up to six hazards and an ink budget, then play that page; a shelf of four starter storms plus the player's own and added storms (twelve at most, stored in the save as `progress.shelf`); every storm has a short code to copy and paste | undo + hint | none |
 | Tempest Stand | Title **Tempest Stand** | 12-second escalating storm (three rain columns, ember, gale, slinger), 800 ink, 6 strokes, seed rotates daily | none | `storm` |
 | Learn | Title **Learn** | 5 lessons with event goals (`stroke`, `win`, `win`, `win`, `undo`); resumes at the first unfinished lesson | per lesson | none |
+
+**Special ink pages** (challenges 8–13): Swing Door (hinge only), Rope Catch (rope only), Rocket Nudge (rocket only), Star Slide (wall ink and a star), Star Swing (hinge ink and a star) and Star Rocket (rocket or wall ink and a star). Pages that offer more than one ink show one tray button per ink (Wall, Hinge, Rope, Rocket); the selected one draws the next stroke. Hinge and rope strokes show a bead at their pinned first point, a rocket shows its body and nose; during the storm they move from the trace and the stroke itself is hidden. Hints are off on these pages.
+
+**Storm codes**: `GS1.<ink÷50>.<wisp x÷10>.<hazards>~<check>` where each hazard is a letter (`d` rain, `p` pebbles, `e` embers, `g` gale) and x÷10, e.g. `GS1.12.50.d44p91e60~c6j`. The check is the FNV-1a hash of the body modulo 46656 in base 36, so a mistyped code is refused ("That is not a storm code"). Placed storms (`kind: custom`, id `custom-<code>`) are unranked, have undo and hints, and can be kept as the saved shield. Rain and embers fall from their x, gales blow in from the nearer wall, and pebbles are slung from the far edge at the wisp.
 
 Difficulty curve (journey): stages 1–7 rain only, introducing ledges at 7; pebbles at 8; embers at 9 (theme Ember Margin); gales at 17 (Tide Pool); two wisps at 25 (Bloom Press); tight ink at 31 and 38; everything at once from 33 (Night Ink). Each new concept appears alone, then paired with a known one, then in a mastery stage.
 
@@ -154,10 +168,11 @@ App phases (`native/main.ts`): `title → (setup dialog) → active ⇄ paused �
 
 Screens (`native/screens.ts`):
 
-- **Title**: a dark veil over the 3D page; key art, logo, tagline, journey stars and daily status, "Next daily in h:mm:ss" (platform clock), the sync line, **▶ Play** and a 3 × 3 grid of Journey, Daily, Practice, Challenges, Tempest Stand, Learn, Help, Settings, Scores; signed out **Sign in with StarHermit**, signed in **Invite a friend** (copies the invite link).
+- **Title**: a dark veil over the 3D page; key art, logo, tagline, journey stars and daily status, "Next daily in h:mm:ss" (platform clock), the sync line, **▶ Play** and a grid of Journey, Daily, Practice, Challenges, Tempest Stand, Storm workshop, Learn, Help, Settings, Scores; signed out **Sign in with StarHermit**, signed in **Invite a friend** (copies the invite link).
+- **Storm workshop dialog**: steppers for the wisp's x and the ink budget, one row per placed hazard (◀ ▶ and Remove), Add buttons for rain, pebbles, embers and gale, Play this storm / Save to shelf / Copy code, then the shelf (starter storms with Play and Copy code, the player's own with Remove too) and a code box with Paste and Add code.
 - **Setup dialog**: name, mode with ranked/unranked, note ("Already played today"), intro, hazard legend chips (emoji icon + name, bordered in the hazard colour), rules summary, expected duration; Start / Cancel pinned under the scrolling body.
 - **Journey dialog**: 40 stage tiles (number and ★☆☆), locked tiles disabled, mastery tiles with a thicker amber border; the tooltip carries name, theme and lock reason.
-- **Practice dialog**: difficulty select, seed and New seed, Start / Cancel. **Challenges dialog**: the six challenges with intro and best.
+- **Practice dialog**: difficulty select, seed and New seed, Start / Cancel. **Challenges dialog**: the seven challenges with intro and best.
 - **HUD**: top-left objective pill, ink gauge with "n ink · m strokes", top-right "⏱ n.ns" during playback; the tray (Release / Undo / Hint / Skip ⏩ / ❚❚ Pause in context) at the bottom, reversed when left-handed; the keyboard pen's ✎ marker; the lesson card below the gauge; the board state panel (top right on wide windows, above the tray otherwise, left when left-handed).
 - **Pause** (Escape or P resumes): Resume, Settings, Help, Restart, Quit to title.
 - **Results** (not dismissable): headline ("Saved!", "Hit at 2.3s", "Resigned"), illustration, stars, score table and total, par, personal best, new achievements, the board (this device's casual records, or signed in the platform's `high-score` board), the posting status; Retry / Next level / Copy seed (daily, storm) / Back pinned under the scrolling body.
@@ -252,7 +267,7 @@ Manifest `starhermit.txt` as in section 1. All platform traffic is the runtime's
 
 ## 14. Testing and acceptance criteria
 
-`npm test`: `tests/run.js` (67 rules/content/server/store checks: legality, every invalid reason, scoring and stars, 30 randomised replays hash-identical, 500 fuzzed commands, serialization, hints, all content structurally valid with a reachable win, 366 dailies, lessons, golden sessions, server envelopes, leaderboard ties), `tests/save.test.mjs` (browser-save conversion, corrupt/newer saves, defaults, two-device merge, settings checks), `tests/i18n.test.mjs` (every used key translated in every locale, nothing unused, placeholders, locale switching, account strings), then `tests/native.mjs`: the web index is up to date, `tsc` passes, `starhermit check .` with no warnings, and the play scripts as signed-out render checks:
+`npm test`: `tests/run.js` (67 rules/content/server/store checks: legality, every invalid reason, scoring and stars, 30 randomised replays hash-identical, 500 fuzzed commands, serialization, hints, all content structurally valid with a reachable win, 366 dailies, lessons, golden sessions, server envelopes, leaderboard ties), `tests/save.test.mjs` (browser-save conversion, corrupt/newer saves, defaults, two-device merge, settings checks), `tests/i18n.test.mjs` (every used key translated in every locale, nothing unused, placeholders, locale switching, account strings), then `tests/native.mjs`: the web index is up to date, `starhermit types` refreshes the gitignored declarations, `tsc` passes, `starhermit check .` with no warnings, and the play scripts as signed-out render checks:
 
 - `tests/native/journey.play`: stages 1 and 2 with the keyboard pen, the storm played out in full (Saved!, 1576) and skipped (2038), Next level, back to the title with 6 stars.
 - `tests/native/screens.play`: every title dialog, settings toggles, Scores tabs, Learn lesson 1 met → lesson 2, pause → Help → Quit to title.
@@ -303,9 +318,11 @@ The string tables include complete regional variants for `fr-BE`, `de-BE`, `en-S
 
 <!-- regional-localization:end -->
 
-## Engine 1.55.0
+## Engine 1.62.0
 
-Browser play uses the StarHermit 1.55.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
+Browser play uses the StarHermit 1.62.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
+
+No `engine.limits` line is set, so gpu, mesh, image, heap and instance budgets follow the device and the graphics level in play, held to the level detection recommends. Choosing a higher level in Options changes that level's settings and not those budgets. Sparks and dust stay inside the standing instance cap, so the manifest does not raise `engine.limits.instances` or the gpu, mesh, image or heap ceilings. Texture fitting stays on. File images, including the paper grain, drop top mip levels to the level's side cap (1,024 at quantum, 2,048 at atomic and molecular, the full image from cellular up). The desk wood and the soft disc are canvas textures, which the fitter leaves whole, so the wood is held to the level's largest texture and to `renderer.capabilities.maxTextureSize`. The desk-lamp key uses contact-hardening shadows (`shadow.penumbra`) when the level draws shadows, so ink sits sharp on the page and softens as it lifts. The page is drawn with a pen, not tilt, so `deviceOrientation` is unused. Rain, pebbles, embers and gales are gameplay meshes, not `starhermit:weather`. Ink is a freeform Catmull-Rom tube on the page, not a ground run, and there is no room grid, model catalog or long search list. Lens flare and near-field bokeh stay off so the paper is not bloomed or blurred.
 
 The help screen replays through retained native UI while its contents, options, layout and key bindings are unchanged.
 
@@ -317,4 +334,4 @@ Higher graphics tiers use native per-object motion blur for moving pieces and ef
 
 On engine 1.53.0 and later, browser play through WebGL 2 compiles a frame's shader programs together and holds that frame until they are linked, blends skinned meshes in one pass, reuses the window pass's depth, and uses a hardware WebGL 2 context when WebGPU's adapter is software.
 
-On engine 1.55.0 (host API minor 55), slow devices get the engine's resolution and quality budget at the lowest graphics levels.
+Graphics Options use the engine's Auto and Custom modes. Auto adjusts resolution against measured frame time and the device's graphics budget. The hint worker runs on a dedicated browser thread, so searching for a shield keeps the page responsive.

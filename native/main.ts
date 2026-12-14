@@ -26,7 +26,7 @@ import { onPlayerChange, onSessionEnded, requestSignIn } from "starhermit:platfo
 import { storage } from "starhermit:storage";
 import {
   Content as C, RNG, Rules as R, Store as S,
-  type Achievement, type BoardEntry, type Cfg, type Cmd, type Ev, type HazardType, type Lesson, type Pt, type State,
+  type Achievement, type BoardEntry, type Cfg, type Cmd, type Ev, type HazardType, type Hint, type Lesson, type Pt, type Shield, type State, type StormHazard, type StormSpec, type StrokeKind,
 } from "./classic.ts";
 import * as audio from "./audio.ts";
 import * as hints from "./hint.ts";
@@ -36,10 +36,11 @@ import { lookFor } from "./quality.ts";
 import * as render from "./render.ts";
 import { drawScreens } from "./screens.ts";
 import { initStyles } from "./style.ts";
+import { keepShield, readShield, restoreShield, SAVED_SHIELD_KEY } from "./saved-shield.ts";
 
 export type Phase = "title" | "active" | "resolving" | "results";
-export type OverlayName = "setup" | "journey" | "practice" | "challenges" | "pause" | "settings" | "help" | "scores" | "results" | "reset";
-export type Mode = "journey" | "daily" | "practice" | "challenge" | "storm" | "tutorial";
+export type OverlayName = "setup" | "journey" | "practice" | "challenges" | "pause" | "settings" | "help" | "scores" | "results" | "reset" | "workshop";
+export type Mode = "journey" | "daily" | "practice" | "challenge" | "storm" | "tutorial" | "custom";
 export interface Toast { text: () => string; until: number }
 
 const STEP_MS = 1000 / 60;
@@ -56,6 +57,8 @@ export interface Results {
   headline: () => string; won: boolean; stars: number; best: number | null; isNewBest: boolean;
   entries: { name: string; score: number; won: boolean; self: boolean }[] | null; boardLabel: (() => string) | null;
   canNext: boolean; nextIdx: number;
+  otherShields: Shield[] | null;
+  shieldKept: boolean;
 }
 export const app = {
   phase: "title" as Phase,
@@ -78,6 +81,15 @@ export const app = {
   signedOut: false,
   mirrorLast: null as (() => string) | null,
   hintPending: false,
+  watchingShield: false,
+  hasSavedShield: false,
+  /** The ink in hand: the plain wall, or a hinge, rope or rocket on pages that offer them. */
+  tool: "wall" as StrokeKind,
+  /** Fixed steps to hold the clear page after the storm, before the results card. */
+  holdFrames: 0,
+  holdWon: null as boolean | null,
+  /** Drops that have met the ink during this playback. The HUD counts them as they land. */
+  blocksLive: 0,
 };
 export const settings = platform.settings;
 export let sess: Session | null = null;
@@ -97,6 +109,15 @@ export function announce(text: string, kind: "polite" | "assertive" = "polite"):
   if (text) ui.announce(text.slice(0, 500), { politeness: kind });
 }
 /** A native toast (2.3 s); `text` reads in the current language. */
+export function setTool(kind: StrokeKind): void {
+  if (!sess || !(sess.cfg.ink.kinds ?? ["wall"]).includes(kind) || app.tool === kind) return;
+  app.tool = kind;
+  audio.play("ui");
+  announce(toolName(kind));
+}
+export function toolName(kind: StrokeKind): string {
+  return kind === "hinge" ? tr("Hinge") : kind === "rope" ? tr("Rope") : kind === "rocket" ? tr("Rocket") : tr("Wall");
+}
 export function toast(text: () => string): void {
   ui.toast!(text(), { duration: 2.3, position: "bottom", offset: 100, style: "toast", dismissible: false });
   announce(text(), "assertive");
@@ -105,6 +126,7 @@ const INVALID_TEXT: Record<string, string> = {
   "ink-exhausted": N("Not enough ink"), "out-of-bounds": N("Out of bounds"), "stroke-too-short": N("Stroke too short"),
   "too-many-points": N("Too many points"), "stroke-limit": N("No strokes left"), "wrong-phase": N("Not now"),
   "game-ended": N("Round already ended"), "unknown-command": N("Unknown action"), "malformed-command": N("Malformed action"),
+  "loop-required": N("Draw one closed loop with no crossings"), "tool-not-allowed": N("Not on this page"),
 };
 /** Player-facing text for a rejected command. */
 export function reasonText(reason: string): string { return INVALID_TEXT[reason] ? tr(INVALID_TEXT[reason]!) : reason || tr("Not allowed"); }
@@ -129,6 +151,7 @@ export function modeMeta(cfg: Cfg): Meta {
   switch (cfg.kind) {
     case "journey": return { mode: "journey", ranked: true, board: "journey-" + cfg.id, label: () => tr("Journey stage {n}", { n: (cfg.index ?? 0) + 1 }) };
     case "daily": return { mode: "daily", ranked: true, board: "daily-" + cfg.date, label: () => tr("Daily challenge") };
+    case "custom": return { mode: "custom", ranked: false, board: null, label: () => tr("Storm workshop") };
     case "practice": return { mode: "practice", ranked: false, board: null, label: () => tr("Practice") };
     case "challenge": return { mode: "challenge", ranked: true, board: "challenge-" + cfg.id, label: () => tr("Challenge") };
     case "score": return { mode: "storm", ranked: true, board: "storm", label: () => tr("Tempest Stand") };
@@ -163,9 +186,14 @@ export function toTitle(): void {
   render.stopTrace();
   sess = null;
   app.phase = "title";
+  app.watchingShield = false;
+  app.hasSavedShield = readShield() !== null;
   app.overlays = [];
   app.results = null;
   app.lb = null;
+  app.holdFrames = 0;
+  app.holdWon = null;
+  app.blocksLive = 0;
   pen.down = false; pen.pts = null; pen.active = false;
   pointerStroke = null;
   render.setInsetBottom(0);
@@ -196,6 +224,75 @@ export function openDaily(): void {
   const done = progress().dailiesDone[date];
   openSetup(C.dailyConfig(date), done != null ? () => tr("Already played today (score {score}) — replay to improve.", { score: done }) : null);
 }
+// ---- the storm workshop: place a wisp and a few hazards, play it, keep it on the shelf, share its code
+export const workshop = { spec: { cx: 500, budget: 600, hazards: [{ t: "d", x: 440 }, { t: "d", x: 560 }] } as StormSpec, paste: "" };
+const HAZARD_OF: Record<StormHazard, HazardType> = { d: "drop", p: "pebble", e: "ember", g: "gale" };
+export function stormHazardType(t: StormHazard): HazardType { return HAZARD_OF[t]; }
+export function openWorkshop(): void { openOverlay("workshop", "btn-w-play"); }
+export function workshopMoveWisp(dx: number): void { workshop.spec.cx = Math.max(C.STORM_LIMITS.xMin, Math.min(C.STORM_LIMITS.xMax, workshop.spec.cx + dx)); }
+export function workshopInk(d: number): void { workshop.spec.budget = Math.max(C.STORM_LIMITS.inkMin, Math.min(C.STORM_LIMITS.inkMax, workshop.spec.budget + d)); }
+export function workshopAdd(t: StormHazard): void {
+  const h = workshop.spec.hazards;
+  if (h.length >= C.STORM_LIMITS.hazards) return;
+  const offsets = [-120, 120, 0, -240, 240, 60];
+  h.push({ t, x: Math.max(C.STORM_LIMITS.xMin, Math.min(C.STORM_LIMITS.xMax, workshop.spec.cx + (offsets[h.length] ?? 0))) });
+  audio.play("ui");
+}
+export function workshopShift(i: number, dx: number): void {
+  const h = workshop.spec.hazards[i];
+  if (h) h.x = Math.max(C.STORM_LIMITS.xMin, Math.min(C.STORM_LIMITS.xMax, h.x + dx));
+}
+export function workshopRemove(i: number): void { workshop.spec.hazards.splice(i, 1); audio.play("undo"); }
+export function workshopCode(): string | null { return C.encodeStorm(workshop.spec); }
+export function playCode(code: string): boolean {
+  const spec = C.decodeStorm(code);
+  const cfg = spec && C.makeCustom(spec);
+  if (!cfg) { toast(() => tr("That is not a storm code")); return false; }
+  app.overlays = [];
+  openSetup(cfg);
+  return true;
+}
+export function workshopPlay(): void {
+  const code = workshopCode();
+  if (!code) { toast(() => tr("Place at least one hazard")); return; }
+  playCode(code);
+}
+export function shelfCodes(): { code: string; pick: string | null }[] {
+  return [
+    ...C.SHELF_PICKS.map((p) => ({ code: p.code, pick: p.name })),
+    ...progress().shelf.map((e) => ({ code: e.code, pick: null })),
+  ];
+}
+export function shelfAdd(code: string): void {
+  const clean = code.trim();
+  const spec = C.decodeStorm(clean);
+  const norm = spec && C.encodeStorm(spec);
+  if (!norm) { toast(() => tr("That is not a storm code")); return; }
+  const shelf = progress().shelf;
+  if (shelfCodes().some((e) => e.code === norm)) { toast(() => tr("Already on the shelf")); return; }
+  if (shelf.length >= 12) { toast(() => tr("The shelf is full")); return; }
+  shelf.push({ code: norm });
+  platform.persist();
+  toast(() => tr("Saved to the shelf"));
+}
+export function workshopSave(): void {
+  const code = workshopCode();
+  if (!code) { toast(() => tr("Place at least one hazard")); return; }
+  shelfAdd(code);
+}
+export function shelfRemove(code: string): void {
+  const shelf = progress().shelf;
+  const i = shelf.findIndex((e) => e.code === code);
+  if (i >= 0) { shelf.splice(i, 1); platform.persist(); }
+}
+export function copyCode(code: string): void {
+  let ok = false;
+  try { clipboard.writeText(code); ok = true; } catch { ok = false; }
+  toast(() => (ok ? tr("Storm code copied") : code));
+}
+export function pasteCode(): void {
+  void clipboard.readText().then((text) => { workshop.paste = text.trim().slice(0, 60); }).catch(() => toast(() => tr("Paste the code into the box")));
+}
 export function openStorm(): void { openSetup(C.makeStorm(RNG.hashString("storm-" + today()))); }
 export function startPractice(): void { openSetup(C.makePractice(C.PRACTICE[app.practiceIdx]!.id, app.practiceSeed)); }
 export function newPracticeSeed(): void { app.practiceSeed = (Math.random() * 0xffffffff) >>> 0; }
@@ -224,8 +321,13 @@ export function beginLevel(cfg: Cfg, lesson: Lesson | null = null, lessonIdx: nu
   pointerStroke = null;
   lastSpawnSfx = lastBounceSfx = -1e9;
   app.overlays = [];
+  app.watchingShield = false;
+  app.tool = sess.cfg.ink.kinds?.[0] ?? "wall";
   app.results = null;
   app.lb = null;
+  app.holdFrames = 0;
+  app.holdWon = null;
+  app.blocksLive = 0;
   app.hintPending = false;
   cancelHint();
   render.setTheme(themeFor(sess.cfg).palette);
@@ -241,6 +343,14 @@ export function beginLevel(cfg: Cfg, lesson: Lesson | null = null, lessonIdx: nu
   if (lesson) announce(tr("Lesson {n}: {title}", { n: (lessonIdx ?? 0) + 1, title: tr(lesson.title) }));
 }
 export function objectiveText(): string {
+  // During the win hold the card is not up yet, so the pill shows the stars
+  // and not "draw, then Release". The word Saved! stays on the card (play scripts wait for it).
+  if (app.holdFrames > 0 && app.holdWon && sess?.state.terminal?.won) {
+    const n = R.starsFor(sess.state);
+    return "★".repeat(n) + "☆".repeat(Math.max(0, 3 - n));
+  }
+  if (sess?.cfg.goal) return tr("Guide Wisp onto the star — draw ink, then Release");
+  if (sess?.cfg.closedLoop) return tr("Draw one loop around Wisp. Bring the end back to the start to seal it.");
   const n = sess ? sess.cfg.creatures.length : 1;
   return n > 1 ? tr("Protect {n} wisps — draw barriers, then Release", { n }) : tr("Protect Wisp — draw barriers, then Release");
 }
@@ -276,13 +386,14 @@ function commitStroke(points: Pt[]): void {
   const keyStr = `${points.length}:${first.join(",")}:${last.join(",")}`;
   if (keyStr === lastCommitKey) return; // double-commit guard (same pointer sequence)
   const cmd: Cmd = { type: "stroke", points, atMs: elapsedMs(), id: "cmd-" + (sess!.commands.length + 1) };
+  if (sess!.cfg.ink.kinds) cmd.kind = app.tool;
   const res = applyValidated(cmd);
   if (!res) return;
   lastCommitKey = keyStr;
   audio.play("stroke");
   haptic();
   const st = sess!.state.strokes[sess!.state.strokes.length - 1]!;
-  render.addStroke(st.pts);
+  render.addStroke(st.pts, st.kind ?? "wall");
   cancelHint();
   lessonEvent("stroke");
   mirror(() => tr("stroke of {len} ink", { len: st.len }));
@@ -312,9 +423,27 @@ export function undoStroke(): void {
   mirror(() => tr("undo"));
 }
 let hintCancel: (() => void) | null = null;
-function cancelHint(): void { if (hintCancel) hintCancel(); hintCancel = null; app.hintPending = false; render.showHint(null); }
+let currentHint: Hint | null = null;
+let hintRevealed = false;
+export function hintLabel(): string { return currentHint && !hintRevealed ? tr("Show shield") : tr("Hint"); }
+function cancelHint(): void {
+  hintCancel?.();
+  hintCancel = null;
+  currentHint = null;
+  hintRevealed = false;
+  app.hintPending = false;
+  render.showHint(null);
+}
 export function showHintNow(): void {
   if (!canHint() || modalOpen() || app.hintPending) return;
+  if (currentHint) {
+    const h = currentHint;
+    hintRevealed = true;
+    audio.play("hint");
+    render.showHint(h.strokes);
+    announce(tr(h.wouldWin ? "Hint shown: a shield that should hold, {ink} ink." : "Hint shown: a best-effort shield, {ink} ink.", { ink: h.len }));
+    return;
+  }
   const s = sess!;
   const at = s.stateHashes[s.stateHashes.length - 1];
   app.hintPending = true;
@@ -324,8 +453,9 @@ export function showHintNow(): void {
     if (sess !== s || !drawing() || s.stateHashes[s.stateHashes.length - 1] !== at) return; // the page changed meanwhile
     if (!h) { toast(() => tr("No hint available")); return; }
     audio.play("hint");
-    render.showHint(h.strokes);
-    announce(tr(h.wouldWin ? "Hint shown: a shield that should hold, {ink} ink." : "Hint shown: a best-effort shield, {ink} ink.", { ink: h.len }));
+    currentHint = h;
+    render.showHint(h.strokes, true);
+    announce(tr("Show shield"));
   });
 }
 export function doRelease(): void {
@@ -342,15 +472,18 @@ export function doRelease(): void {
   cancelHint();
   const res = applyValidated({ type: "release", atMs: elapsedMs(), id: "cmd-" + (sess!.commands.length + 1) });
   if (!res) return;
+  playStorm(res.events, () => onResolved(!!sess?.state.terminal?.won));
+}
+function playStorm(events: Ev[], onDone: () => void): void {
   audio.play("release");
+  app.blocksLive = 0;
   app.phase = "resolving";
   mirror(() => tr("storm released"));
   const s = sess!;
-  const won = !!(s.state.terminal && s.state.terminal.won);
   spawnTypeById = new Map();
   for (const sp of (s.state.trace && s.state.trace.spawns) || []) spawnTypeById.set(sp.id, sp.hazard);
-  if (s.state.trace) render.playTrace(s.state.trace, res.events, onTraceEvent, () => onResolved(won));
-  else onResolved(won);
+  if (s.state.trace) render.playTrace(s.state.trace, events, onTraceEvent, onDone);
+  else onDone();
 }
 const STORM_EVENT: Record<string, string> = { spawn: N("hazard spawned"), block: N("hazard blocked"), bounce: N("bounce"), hit: N("wisp hit") };
 function onTraceEvent(ev: Ev): void {
@@ -359,6 +492,7 @@ function onTraceEvent(ev: Ev): void {
   } else if (ev.type === "block") {
     const hz = ev.id != null ? spawnTypeById.get(ev.id) : undefined;
     audio.play(hz && hz !== "drop" ? "block-" + hz : "block"); // ink drops use the generic block layer
+    app.blocksLive++;
   } else if (ev.type === "bounce") {
     if (stepCount - lastBounceSfx > 8) { audio.play("bounce"); lastBounceSfx = stepCount; } // ≤ 1 per 140 ms
   } else if (ev.type === "hit") {
@@ -377,9 +511,21 @@ export function skipPlayback(): void {
 // ------------------------------------------------------------------ results and progression
 function onResolved(won: boolean): void {
   const s = sess;
-  if (!s || app.phase === "results") return;
-  app.phase = "results";
+  if (!s || app.phase === "results" || app.holdFrames > 0) return;
+  // The last trace frame leaves drops frozen in mid-air. Clear them and let the
+  // wisp's cheer read on the page before the card covers it. Reduce motion skips the hold.
+  render.hideStorm();
   if (won) { audio.play("win"); render.celebrate(); } else audio.play("lose");
+  app.holdWon = won;
+  // A loss opens the card on the next beat. A win holds long enough for the hop to read.
+  app.holdFrames = !won || preferences().reducedMotion ? 1 : 42;
+}
+function openResults(won: boolean): void {
+  const s = sess;
+  if (!s || app.phase === "results") return;
+  app.holdFrames = 0;
+  app.holdWon = null;
+  app.phase = "results";
   if (s.mode === "tutorial") lessonEvent(won ? "win" : "lose");
   s.prevBest = personalBest();
   finalizeProgress(won);
@@ -401,9 +547,10 @@ function onResolved(won: boolean): void {
   const reason = st.terminal ? st.terminal.reason : "";
   const hitAt = st.sim ? (st.sim.survivedTicks / 60).toFixed(1) : "0";
   app.results = {
-    headline: () => (reason === R.TERMINAL.SURVIVED ? tr("Saved!") : reason === R.TERMINAL.HIT ? tr("Hit at {s}s", { s: hitAt }) : tr("Resigned")),
+    headline: () => (reason === R.TERMINAL.SURVIVED ? tr("Saved!") : reason === R.TERMINAL.HIT ? tr("Hit at {s}s", { s: hitAt }) : reason === R.TERMINAL.MISSED_STAR ? tr("Wisp missed the star") : tr("Resigned")),
     won, stars: R.starsFor(st), best, isNewBest, entries, boardLabel,
     canNext: s.mode === "journey" && won && nextIdx < C.JOURNEY.length, nextIdx,
+    otherShields: null, shieldKept: false,
   };
   app.overlays = ["results"];
   app.openedFrame = frame().frame;
@@ -419,6 +566,10 @@ function onResolved(won: boolean): void {
       r.boardLabel = () => tr("global");
     });
   }
+}
+export function revealOtherShields(): void {
+  if (!app.results?.won || !sess || app.results.otherShields !== null) return;
+  app.results.otherShields = R.otherShields(sess.state);
 }
 function personalBest(): number | null {
   const s = sess!, p = progress();
@@ -513,6 +664,26 @@ function postToLeaderboard(s: Session, total: number): void {
   });
 }
 export function nextLevel(): void { const r = app.results; if (r && r.canNext) startJourneyLevel(r.nextIdx); }
+export function saveShield(): void {
+  if (!sess?.state.trace || !sess.state.strokes.length || !app.results) return;
+  try {
+    keepShield(sess.cfg, sess.commands, String(R.hashState(sess.state)));
+    app.results.shieldKept = true;
+    toast(() => tr("Shield kept on this device"));
+  } catch {
+    toast(() => tr("Saved shield unavailable"));
+  }
+}
+export function watchSavedShield(): void {
+  const record = readShield();
+  const state = record ? restoreShield(record) : null;
+  if (!state) { toast(() => tr("Saved shield unavailable")); return; }
+  beginLevel(state.cfg);
+  sess!.state = state;
+  app.watchingShield = true;
+  for (const stroke of state.strokes) render.addStroke(stroke.pts, stroke.kind ?? "wall");
+  playStorm(state.events, toTitle);
+}
 export function copySeed(): void {
   if (!sess) return;
   const text = "guardian-sketch " + sess.mode + " seed " + sess.cfg.seed;
@@ -578,7 +749,7 @@ export function setTheme(id: string): void {
 }
 export function resetSave(): void {
   platform.resetProgress();
-  try { storage.remove("guardiansketch.lastreplay"); } catch { /* gone */ }
+  try { storage.remove(SAVED_SHIELD_KEY); } catch { /* gone */ }
   toTitle();
   toast(() => tr("Save data reset"));
 }
@@ -637,6 +808,14 @@ export function syncLine(): string {
 // ------------------------------------------------------------------ input: pointer drawing
 interface PointerStroke { pts: Pt[]; downX: number; downY: number; downAt: number; overInk: boolean; capWarned: boolean; touchId: number | null }
 let pointerStroke: PointerStroke | null = null;
+export function draftMessage(): string | null {
+  const points = pointerStroke?.pts ?? pen.pts;
+  if (!points || !canDraw()) return null;
+  const reason = R.checkStroke(sess!.state, points);
+  if (reason === "stroke-too-short") return reasonText(reason);
+  if (sess!.cfg.closedLoop && !reason) return tr("Loop ready");
+  return null;
+}
 /** A press waiting for the UI's hover test (it is decided after the frame's widgets are built). */
 let pendingDown: { x: number; y: number; touchId: number | null } | null = null;
 let lastTouch = -1e9;
@@ -801,6 +980,10 @@ onResume(() => { suspended = false; });
 onFixedUpdate(() => {
   if (suspended) return;
   stepCount++;
+  if (app.holdFrames > 0) {
+    if (!modalOpen() && --app.holdFrames === 0 && app.holdWon != null) openResults(app.holdWon);
+    return;
+  }
   const s = sess;
   if (!s) return;
   const paused = modalOpen() && (app.phase === "active" || app.phase === "resolving");

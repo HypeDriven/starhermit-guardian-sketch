@@ -1,0 +1,48 @@
+# viewport 1440x900@1
+# Competitive desktop player: par on the setup, a tight keyboard roof, the score, other shields, the challenge list.
+until 300 Guardian Sketch
+frames 70
+save 01-title
+click =▶ Play
+until 120 =Start
+frames 20
+save 02-setup
+click =Start
+until 150 520 ink
+frames 15
+save 03-page
+hold ArrowDown
+frames 13
+release ArrowDown
+hold ArrowLeft
+frames 11
+release ArrowLeft
+frames 2
+key Space 1
+frames 2
+hold ArrowRight
+frames 23
+release ArrowRight
+frames 2
+key Space 1
+frames 20
+save 04-ink
+click =Release
+frames 70
+save 05-storm
+frames 310
+save 05b-cheer
+until 120 Total
+frames 20
+save 06-results
+click =Show shield
+until 120 Ink
+frames 20
+save 07-shields
+click =Back
+until 150 Guardian Sketch
+frames 15
+click Challenges
+until 120 One Line
+frames 20
+save 08-challenges

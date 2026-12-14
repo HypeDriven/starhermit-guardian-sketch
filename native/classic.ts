@@ -28,6 +28,7 @@ for (const f of ["js/rng.js", "js/rules.js", "js/content.js", "js/store.js"]) lo
 
 // -- The shapes this client reads -------------------------------------------------
 export type Pt = [number, number];
+export type StrokeKind = "wall" | "hinge" | "rope" | "rocket";
 export type HazardType = "drop" | "pebble" | "ember" | "gale";
 export interface Creature { x: number; y: number; r: number }
 export interface Emitter { x: number; y: number; dx: number; dy: number; speed: number; r: number; start: number; every: number; count: number; grav: number; rest: number; type: HazardType }
@@ -36,22 +37,24 @@ export interface Cfg {
   id: string; kind: string; name: string; index?: number; version?: number; seed: number; date?: string; theme?: string; intro?: string;
   world?: { w: number; h: number; gravity?: number };
   creatures: Creature[]; emitters: Emitter[]; obstacles: Obstacle[];
-  ink: { budget: number; maxStrokes: number; thickness: number };
+  ink: { budget: number; maxStrokes: number; thickness: number; kinds?: StrokeKind[] };
+  goal?: { x: number; y: number; r: number };
   simTicks: number; par: { score2: number; score3: number } | null;
-  mechanics: { undo: boolean; hint: boolean }; mastery?: boolean;
+  mechanics: { undo: boolean; hint: boolean }; mastery?: boolean; closedLoop?: boolean;
 }
-export interface Stroke { pts: Pt[]; len: number }
+export interface Stroke { pts: Pt[]; len: number; kind?: StrokeKind }
+export interface Shield { strokes: Stroke[]; ink: number }
 export interface Spawn { type: "spawn"; tick: number; id: number; hazard: HazardType; x: number; y: number; r: number }
-export interface Trace { sample: number; ticks: number; frames: [number, number, number][][]; spawns: Spawn[]; hitTick: number | null }
+export interface Trace { sample: number; ticks: number; frames: [number, number, number][][]; spawns: Spawn[]; hitTick: number | null; extra?: { c: Pt[] | null; b: Pt[][]; k: [number, number, number][] }[] }
 export interface Ev { type: string; tick?: number; id?: number; creature?: number; hazard?: HazardType; reason?: string; len?: number }
 export interface Score { survival: number; endurance: number; blocks: number; clearance: number; ink: number; total: number }
 export interface State {
   v: number; cfg: Cfg; seed: number; tick: number; phase: "draw" | "done";
   strokes: Stroke[]; inkUsed: number; elapsedDrawMs: number;
-  sim: { survivedTicks: number; blocked: number; minClear: number; hitCreature: number | null } | null;
+  sim: { survivedTicks: number; blocked: number; minClear: number; hitCreature: number | null; goalTick?: number | null } | null;
   trace: Trace | null; score: Score; terminal: { reason: string; won: boolean } | null; events: Ev[];
 }
-export interface Cmd { type: string; points?: Pt[]; atMs?: number; id?: string }
+export interface Cmd { type: string; points?: Pt[]; kind?: StrokeKind; atMs?: number; id?: string }
 export interface ApplyResult { ok: boolean; reason?: string; state: State; events: Ev[] }
 export interface Hint { strokes: { points: Pt[]; len: number }[]; len: number; wouldWin: boolean }
 export interface Lesson { id: string; title: string; text: string; goal: { event: string; count: number }; cfg: Cfg }
@@ -62,20 +65,24 @@ export interface Preset { id: string; name: string; blurb: string }
 export interface Progress {
   tutorialDone: Record<string, boolean>; journeyStars: Record<string, number>; journeyBest: Record<string, number>;
   challengeBest: Record<string, number>; dailiesDone: Record<string, number>; stormBest: number;
-  achievements: Record<string, number>;
+  achievements: Record<string, number>; shelf: { code: string }[];
   stats: { rounds: number; saves: number; hazardsBlocked: number; inkSpent: number; bestClearance: number; playMs: number };
   cosmetics: { theme: string };
 }
+export type StormHazard = "d" | "p" | "e" | "g";
+export interface StormSpec { cx: number; budget: number; hazards: { t: StormHazard; x: number }[] }
 export interface Doc { v: number; progress: Progress }
 export interface BoardEntry { name: string; score: number; won: boolean; invalid: number; durationMs: number; sessionId: string; board: string; date: string }
 
 interface RulesApi {
-  TERMINAL: { SURVIVED: string; HIT: string; RESIGN: string };
+  TERMINAL: { SURVIVED: string; MISSED_STAR: string; HIT: string; RESIGN: string };
   MAX_POINTS: number;
   createGame(cfg: Cfg): State;
   applyCommand(s: State, cmd: Cmd): ApplyResult;
+  checkStroke(s: State, points: Pt[]): string | null;
   validateCommandShape(cmd: Cmd): string | null;
   hint(s: State): Hint | null;
+  otherShields(s: State): Shield[];
   starsFor(s: State): number;
   inkRemaining(s: State): number;
   polyLength(pts: Pt[]): number;
@@ -88,6 +95,12 @@ interface ContentApi {
   THEMES: Theme[]; JOURNEY: Cfg[]; CHALLENGES: Cfg[]; PRACTICE: Preset[]; ACHIEVEMENTS: Achievement[];
   makePractice(id: string, seed: number): Cfg;
   makeStorm(seed: number): Cfg;
+  STORM_LIMITS: { hazards: number; inkMin: number; inkMax: number; xMin: number; xMax: number };
+  SHELF_PICKS: { name: string; code: string }[];
+  stormSpec(spec: StormSpec): StormSpec | null;
+  encodeStorm(spec: StormSpec): string | null;
+  decodeStorm(code: string): StormSpec | null;
+  makeCustom(spec: StormSpec): Cfg | null;
   dailyConfig(date: string): Cfg;
   utcDateString(ms: number): string;
   tutorialLessons(): Lesson[];

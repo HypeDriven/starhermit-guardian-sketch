@@ -1,0 +1,33 @@
+# Storm workshop from the title: the shelf, a placed storm (add a hazard, save it
+# to the shelf, copy its code), then play it: Start, a bare release, Retry.
+until 300 Guardian Sketch
+frames 100
+click Storm workshop
+until 60 Add code
+frames 20
+expect Cloudburst
+expect Crossfire Alley
+save workshop
+click Add 💧 Ink drop
+frames 10
+expect Ink drop at
+click Save to shelf
+until 30 Saved to the shelf
+frames 10
+expect Your storm 1
+click Copy code
+until 30 Storm code copied
+save shelf
+frames 5
+click Play this storm
+until 60 Expected duration
+frames 10
+expect Storm workshop
+click Start
+until 60 ink
+frames 10
+key KeyR 1
+until 600 Hit at
+frames 20
+expect Retry
+save hit

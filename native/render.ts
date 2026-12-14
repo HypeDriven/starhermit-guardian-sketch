@@ -364,14 +364,38 @@ function strokeGeometry(pts: Pt[], thickness: number): BufferGeometry {
 // ---------- the scene's objects ----------
 let root: Group | null = null;
 let ghostGroup: Group | null = null;
-interface CreatureFx { holder: Group; halo: Mesh; haloBase: number; baseY: number; phase: number; flashUntil: number }
+interface CreatureFx { holder: Group; body: Group; halo: Mesh; haloBase: number; baseY: number; phase: number; flashUntil: number }
 let creatures: CreatureFx[] = [];
-interface StrokeFx { pts: Pt[]; mesh: Mesh | null; bornAt: number | null }
+interface StrokeFx { pts: Pt[]; kind: string; mesh: Mesh | null; marks: Mesh[]; bornAt: number | null }
+const KIND_COLOR: Record<string, number> = { hinge: 0xd9822b, rope: 0x2f9e8f, rocket: 0xd9503a };
+const kindMats = new Map<string, MeshStandardMaterial>();
+function kindMat(kind: string): MeshStandardMaterial {
+  let m = kindMats.get(kind);
+  if (!m) { m = new MeshStandardMaterial({ color: KIND_COLOR[kind] ?? 0xf2b705, roughness: 0.5, metalness: 0.05, emissive: KIND_COLOR[kind] ?? 0xf2b705, emissiveIntensity: kind === "star" ? 0.5 : 0.08 }); kindMats.set(kind, m); }
+  return m;
+}
+/** A flat five-pointed star (front and back faces) of unit outer radius. */
+function starGeometry(): BufferGeometry {
+  const pos: number[] = [0, 0, 0.03];
+  for (let i = 0; i < 10; i++) { const a = PI / 2 + (i * PI) / 5, r = i % 2 === 0 ? 1 : 0.45; pos.push(Math.cos(a) * r, Math.sin(a) * r, 0.03); }
+  const n = pos.length / 3;
+  for (let i = 0; i < n; i++) pos.push(pos[i * 3]!, pos[i * 3 + 1]!, -0.03);
+  const idx: number[] = [];
+  for (let i = 0; i < 10; i++) { const a = 1 + i, b = 1 + ((i + 1) % 10); idx.push(0, a, b, n, n + b, n + a); }
+  const g = new BufferGeometry();
+  g.setAttribute("position", new BufferAttribute(new Float32Array(pos), 3));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  return g;
+}
+let liveChains: Mesh[] = [];
+let liveRockets: Mesh[] = [];
+let star: Mesh | null = null;
 const strokes: StrokeFx[] = [];
 let ghostPts: Pt[] | null = null;
 let ghostDirty = false;
 let ghostMesh: Mesh | null = null;
-let hintStrokes: { points: Pt[] }[] | null = null;
+let hint: { strokes: { points: Pt[] }[]; areaOnly: boolean } | null = null;
 let cfg: Cfg | null = null;
 let sparks: InstancedMesh | null = null;
 let dust: Points | null = null;
@@ -388,10 +412,18 @@ const dustSeed = new Float32Array(DUST_MAX);
   }
 }
 const dustAttr = new BufferAttribute(dustPos, 3);
-interface Spark { alive: boolean; x: number; y: number; z: number; rx: number; ry: number; vx: number; vy: number; vz: number; life: number; maxLife: number }
+interface Spark { alive: boolean; x: number; y: number; z: number; rx: number; ry: number; vx: number; vy: number; vz: number; life: number; maxLife: number; size: number }
 let particles: Spark[] = [];
 const activeHazards = new Map<number, { mesh: Mesh; type: HazardType }>();
 let shake = 0;
+/** 1 right after a save, easing to 0 over the cheer. */
+let cheer = 0;
+/** 1 when a drop just met the ink, easing to 0. The wisp perks. */
+let perk = 0;
+interface Splash { mesh: Mesh; life: number }
+let splashes: Splash[] = [];
+let splashGeo: BufferGeometry | null = null;
+let splashMat: MeshBasicMaterial | null = null;
 const thickness = (): number => (cfg && cfg.ink && cfg.ink.thickness) || 12;
 
 function disposeTree(g: Group | null): void {
@@ -404,7 +436,12 @@ function rebuild(): void {
   if (!look) return;
   disposeTree(root);
   disposeTree(ghostGroup);
-  root = null; ghostGroup = null; ghostMesh = null; creatures = []; activeHazards.clear();
+  root = null; ghostGroup = null; ghostMesh = null; creatures = []; activeHazards.clear(); liveChains = []; liveRockets = []; star = null;
+  cheer = 0; perk = 0; splashes = [];
+  if (splashGeo) splashGeo.dispose();
+  splashGeo = null;
+  if (splashMat) splashMat.dispose();
+  splashMat = null;
   buildGeometry(look.budget.sphere);
   buildMaterials();
   const G = geo!;
@@ -450,6 +487,8 @@ function rebuild(): void {
   renderer.shadowMap.enabled = shadows;
   key.castShadow = shadows;
   if (shadows) key.shadow.mapSize = look.shadows; // the level's size: at minor 23+ the engine keeps the game's mapSize
+  // Desk lamp, not the sun: contact-hard on the page, softer as ink lifts (host API 1.58).
+  key.shadow.penumbra = shadows ? { angle: 2.4, maxRadius: 0.4 } : null;
 
   if (cfg) {
     const decor = RNG.derive(cfg.seed || 0, RNG.STREAM_DECOR);
@@ -476,7 +515,7 @@ function rebuild(): void {
       halo.visible = rich;
       holder.add(halo);
       root.add(holder);
-      creatures.push({ holder, halo, haloBase: r * 5, baseY: wy(cr.y), phase: decor.next() * PI * 2, flashUntil: 0 });
+      creatures.push({ holder, body: g, halo, haloBase: r * 5, baseY: wy(cr.y), phase: decor.next() * PI * 2, flashUntil: 0 });
     }
     for (const o of cfg.obstacles || []) {
       const len = Math.hypot(o.x2 - o.x1, o.y2 - o.y1) / S;
@@ -487,6 +526,15 @@ function rebuild(): void {
       mesh.castShadow = true; mesh.receiveShadow = true;
       root.add(mesh);
     }
+    if (cfg.goal) {
+      const geom = starGeometry();
+      star = new Mesh(geom, kindMat("star"));
+      star.userData.ownGeometry = true;
+      const sr = Math.max(0.28, cfg.goal.r / S);
+      star.scale.set(sr, sr, sr);
+      star.position.set(wx(cfg.goal.x), wy(cfg.goal.y), FRAMING.PAGE_Z + 0.09);
+      root.add(star);
+    }
     for (const em of cfg.emitters || []) {
       const noz = new Mesh(G.emitter, mats.emitter!);
       noz.position.set(wx(em.x), wy(em.y), FRAMING.PAGE_Z + 0.1);
@@ -495,13 +543,7 @@ function rebuild(): void {
       root.add(noz);
     }
   }
-  for (const st of strokes) {
-    st.mesh = new Mesh(strokeGeometry(st.pts, thickness()), mats.ink!);
-    st.mesh.userData.ownGeometry = true;
-    st.mesh.castShadow = true;
-    if (st.bornAt != null) st.mesh.scale.setScalar(0.01);
-    root.add(st.mesh);
-  }
+  for (const st of strokes) buildStrokeMesh(st);
   ghostDirty = true;
   buildHint();
   // Sparks: one instanced mesh sized to the budget (a single draw call on every level).
@@ -513,7 +555,17 @@ function rebuild(): void {
   for (let i = 0; i < n; i++) { sparks.setMatrixAt(i, zero); sparks.setColorAt(i, white); }
   root.add(sparks);
   particles = [];
-  for (let i = 0; i < n; i++) particles.push({ alive: false, x: 0, y: 0, z: 0, rx: 0, ry: 0, vx: 0, vy: 0, vz: 0, life: 0, maxLife: 1 });
+  for (let i = 0; i < n; i++) particles.push({ alive: false, x: 0, y: 0, z: 0, rx: 0, ry: 0, vx: 0, vy: 0, vz: 0, life: 0, maxLife: 1, size: 1 });
+  // Ink rings where a drop meets a line. Dark on the cream page, so they read with bloom off.
+  splashGeo = new RingGeometry(0.62, 1, 28);
+  splashMat = new MeshBasicMaterial({ color: 0x243044, transparent: true, opacity: 0.9, depthWrite: false });
+  for (let i = 0; i < 8; i++) {
+    const mesh = new Mesh(splashGeo, splashMat);
+    mesh.visible = false;
+    mesh.frustumCulled = false;
+    root.add(mesh);
+    splashes.push({ mesh, life: 0 });
+  }
   // Dust in the lamp light (Ambient motion).
   const dg = new BufferGeometry();
   dg.setAttribute("position", dustAttr);
@@ -526,10 +578,33 @@ function rebuild(): void {
 
 function buildHint(): void {
   if (!ghostGroup || !geo) return;
-  for (const c of [...ghostGroup.children]) if (c.userData.hint) ghostGroup.remove(c);
-  if (!hintStrokes) return;
+  for (const c of [...ghostGroup.children]) {
+    if (!c.userData.hint) continue;
+    if (c instanceof Mesh && c.userData.ownGeometry) c.geometry.dispose();
+    ghostGroup.remove(c);
+  }
+  if (!hint) return;
+  if (hint.areaOnly) {
+    const points = hint.strokes.flatMap((stroke) => stroke.points);
+    if (points.length === 0) return;
+    // Round out to broad cells so the shading does not give away the line's ends.
+    const cell = 100;
+    const pad = 45;
+    const xs = points.map(([x]) => x);
+    const ys = points.map(([, y]) => y);
+    const left = Math.max(0, cell * Math.floor((Math.min(...xs) - pad) / cell));
+    const right = Math.min(FRAMING.WORLD_W, cell * Math.ceil((Math.max(...xs) + pad) / cell));
+    const bottom = Math.max(0, cell * Math.floor((Math.min(...ys) - pad) / cell));
+    const top = Math.min(FRAMING.WORLD_H, cell * Math.ceil((Math.max(...ys) + pad) / cell));
+    const area = new Mesh(new PlaneGeometry((right - left) / S, (top - bottom) / S), hintMat!);
+    area.userData.hint = true;
+    area.userData.ownGeometry = true;
+    area.position.set(wx((left + right) / 2), wy((bottom + top) / 2), FRAMING.PAGE_Z + 0.035);
+    ghostGroup.add(area);
+    return;
+  }
   // Dashed look: small dashes along the polyline.
-  for (const st of hintStrokes) {
+  for (const st of hint.strokes) {
     const pts = st.points;
     if (!pts || pts.length < 2) continue;
     for (let i = 1; i < pts.length; i++) {
@@ -567,30 +642,55 @@ export function setLevel(c: Cfg | null): void {
   cfg = c;
   strokes.length = 0;
   ghostPts = null;
-  hintStrokes = null;
+  hint = null;
   rebuild();
 }
-export function addStroke(pts: Pt[]): void {
-  strokes.push({ pts, mesh: null, bornAt: reducedMotion ? null : time });
+/** The stroke's tube, plus a pivot bead (hinge, rope) or a rocket body and nose. */
+function buildStrokeMesh(st: StrokeFx): void {
+  if (!root) return;
+  const mat = st.kind === "wall" ? mats.ink! : kindMat(st.kind);
+  st.mesh = new Mesh(strokeGeometry(st.pts, thickness()), mat);
+  st.mesh.userData.ownGeometry = true;
+  st.mesh.castShadow = true;
+  if (st.bornAt != null) st.mesh.scale.setScalar(0.01);
+  root.add(st.mesh);
+  st.marks = [];
+  if (st.kind === "wall") return;
+  const a = st.pts[0]!, b = st.pts[st.pts.length - 1]!;
+  const z = FRAMING.PAGE_Z + 0.14;
+  const bead = new Mesh(geo!.hazards.drop, mat);
+  const br = st.kind === "rocket" ? 14 / S : 0.1;
+  bead.scale.setScalar(br);
+  bead.position.set(wx(a[0]), wy(a[1]), z);
+  st.marks.push(bead);
+  if (st.kind === "rocket") {
+    const nose = new Mesh(geo!.emitter, mat);
+    nose.position.set(wx(b[0]), wy(b[1]), z);
+    nose.rotation.z = Math.atan2(b[1] - a[1], b[0] - a[0]) - PI / 2;
+    st.marks.push(nose);
+  }
+  for (const m of st.marks) { m.castShadow = true; root.add(m); }
+}
+export function addStroke(pts: Pt[], kind = "wall"): void {
+  strokes.push({ pts, kind, mesh: null, marks: [], bornAt: reducedMotion ? null : time });
   ghostPts = null; ghostDirty = true;
-  hintStrokes = null;
+  hint = null;
   if (root && look) {
-    const st = strokes[strokes.length - 1]!;
-    st.mesh = new Mesh(strokeGeometry(pts, thickness()), mats.ink!);
-    st.mesh.userData.ownGeometry = true;
-    st.mesh.castShadow = true;
-    if (st.bornAt != null) st.mesh.scale.setScalar(0.01);
-    root.add(st.mesh);
+    buildStrokeMesh(strokes[strokes.length - 1]!);
     buildHint();
   }
 }
 export function removeLastStroke(): void {
   const st = strokes.pop();
   if (st && st.mesh && root) { root.remove(st.mesh); st.mesh.geometry.dispose(); }
+  if (st && root) for (const m of st.marks) root.remove(m);
   showHint(null);
 }
 export function showGhost(pts: Pt[] | null): void { ghostPts = pts && pts.length > 1 ? pts.slice() : null; ghostDirty = true; }
-export function showHint(list: { points: Pt[] }[] | null): void { hintStrokes = list; buildHint(); }
+export function showHint(strokes: { points: Pt[] }[] | null, areaOnly = false): void {
+  hint = strokes && { strokes, areaOnly };
+  buildHint();
+}
 
 // ---------- trace playback ----------
 interface Playback { trace: Trace; events: Ev[]; evIdx: number; tick: number; onEvent: (ev: Ev) => void; onDone: () => void; done: boolean; spawnById: Map<number, { hazard: HazardType; r: number }> }
@@ -635,6 +735,51 @@ function placeHazards(tickF: number, _alpha: number): void {
     if (rec) { rec.mesh.visible = true; rec.mesh.position.set(wx(x), wy(y), FRAMING.PAGE_Z + 0.16); }
   }
   for (const [id, rec] of activeHazards) if (!seen.has(id)) rec.mesh.visible = false;
+  const ex = pb.trace.extra;
+  if (ex && ex.length) placeBodies(ex[fi]!, ex[Math.min(fi + 1, ex.length - 1)]!, alpha);
+}
+/** Swinging ink, rockets and a wisp that travels, from the trace's extra frames. */
+function placeBodies(e0: NonNullable<Trace["extra"]>[number], e1: NonNullable<Trace["extra"]>[number], alpha: number): void {
+  if (!root) return;
+  const lerp = (a: number, b: number): number => a + (b - a) * alpha;
+  if (e1.c) e1.c.forEach((c1, i) => {
+    const cr = creatures[i];
+    if (!cr) return;
+    const c0 = e0.c?.[i] ?? c1;
+    cr.holder.position.x = wx(lerp(c0[0], c1[0]));
+    cr.baseY = wy(lerp(c0[1], c1[1]));
+  });
+  let ci = 0, ri = 0;
+  for (const st of strokes) {
+    if (st.kind === "wall") continue;
+    if (st.mesh) st.mesh.visible = false;
+    if (st.kind === "rocket") {
+      for (const m of st.marks) m.visible = false;
+      const k1 = e1.k[ri], k0 = e0.k[ri] ?? k1;
+      if (k1 && k0) {
+        let m = liveRockets[ri];
+        if (!m) {
+          m = new Mesh(geo!.hazards.ember, kindMat("rocket"));
+          m.scale.setScalar(14 / S);
+          m.castShadow = true;
+          root.add(m); liveRockets[ri] = m;
+        }
+        m.position.set(wx(lerp(k0[0], k1[0])), wy(lerp(k0[1], k1[1])), FRAMING.PAGE_Z + 0.14);
+        m.rotation.z += 0.2 * (k1[2] ?? 0);
+      }
+      ri++;
+    } else {
+      const n1 = e1.b[ci];
+      if (n1) {
+        const n0 = e0.b[ci] ?? n1;
+        const pts = n1.map((p, j): Pt => { const q = n0[j] ?? p; return [lerp(q[0], p[0]), lerp(q[1], p[1])]; });
+        let m = liveChains[ci];
+        if (!m) { m = new Mesh(strokeGeometry(pts, thickness()), kindMat(st.kind)); m.userData.ownGeometry = true; m.castShadow = true; root.add(m); liveChains[ci] = m; }
+        else { m.geometry.dispose(); m.geometry = strokeGeometry(pts, thickness()); }
+      }
+      ci++;
+    }
+  }
 }
 function fireEvents(pb: Playback, tick: number): void {
   while (pb.evIdx < pb.events.length && (pb.events[pb.evIdx]!.tick || 0) <= tick) {
@@ -642,7 +787,11 @@ function fireEvents(pb: Playback, tick: number): void {
     pb.onEvent(ev);
     if (ev.type === "block" && ev.id != null) {
       const rec = activeHazards.get(ev.id);
-      if (rec) burst(rec.mesh.position.x * S + 500, rec.mesh.position.y * S, 0xfff0c0, look && look.richParticles ? 8 : 3, 2.2);
+      if (rec) {
+        burst(rec.mesh.position.x * S + 500, rec.mesh.position.y * S, 0xfff0c0, look && look.richParticles ? 10 : 8, 1.6, 2.4);
+        splashAt(rec.mesh.position.x, rec.mesh.position.y);
+        perk = 1;
+      }
     } else if (ev.type === "hit") {
       flashHit(ev.creature || 0);
       if (!reducedMotion) shake = Math.min(0.5, shake + 0.3);
@@ -672,13 +821,19 @@ export function skipTrace(): void { if (playback) finish(playback); }
 export function stopTrace(): void {
   if (playback) playback.done = true;
   playback = null;
-  if (root) for (const rec of activeHazards.values()) root.remove(rec.mesh);
+  if (root) {
+    for (const rec of activeHazards.values()) root.remove(rec.mesh);
+    for (const m of [...liveChains, ...liveRockets]) { if (m) { root.remove(m); if (m.userData.ownGeometry) m.geometry.dispose(); } }
+    for (const st of strokes) { if (st.mesh) st.mesh.visible = true; for (const m of st.marks) m.visible = true; }
+    creatures.forEach((c, i) => { const cr = cfg?.creatures[i]; if (cr) { c.holder.position.x = wx(cr.x); c.baseY = wy(cr.y); } });
+  }
+  liveChains = []; liveRockets = [];
   activeHazards.clear();
 }
 
 // ---------- fx ----------
 const _m4 = new Matrix4(), _q = new Quaternion(), _e = new Euler(), _v = new Vector3(), _s = new Vector3(), _c = new Color();
-function burst(x: number, y: number, colorHex: number, count: number, spread: number): void {
+function burst(x: number, y: number, colorHex: number, count: number, spread: number, size = 1): void {
   if (!sparks) return;
   _c.setHex(colorHex);
   if (look && look.richParticles) _c.multiplyScalar(1.8);
@@ -688,6 +843,7 @@ function burst(x: number, y: number, colorHex: number, count: number, spread: nu
     if (p.alive) continue;
     p.alive = true;
     p.life = 0;
+    p.size = size;
     p.maxLife = reducedMotion ? 0.25 : 0.55 + Math.random() * 0.35;
     p.x = wx(x); p.y = wy(y); p.z = 0.25; p.rx = 0; p.ry = 0;
     sparks.setColorAt(i, _c);
@@ -703,10 +859,25 @@ function flashHit(i: number): void {
   c.flashUntil = time + 0.45;
   burst(500 + c.holder.position.x * S, c.holder.position.y * S, 0xe04a3a, look && look.richParticles ? 14 : 4, 3);
 }
-/** The save: gold shards from every wisp and a small shake. */
+/** Drop the storm's hazards so a finished page shows the ink and the wisp, not drops frozen mid-air. */
+export function hideStorm(): void {
+  for (const rec of activeHazards.values()) rec.mesh.visible = false;
+}
+/** A dark ring on the page where ink stopped a drop. Eight at a time; the oldest yields. */
+function splashAt(x: number, y: number): void {
+  let slot: Splash | undefined;
+  for (const s of splashes) if (!slot || s.life < slot.life) slot = s;
+  if (!slot) return;
+  slot.life = 1;
+  slot.mesh.visible = true;
+  slot.mesh.position.set(x, y, FRAMING.PAGE_Z + 0.08);
+  slot.mesh.scale.setScalar(0.28);
+}
+/** The save: a hop, a wide halo, and gold shards that stay near the wisp. */
 export function celebrate(): void {
-  for (const c of creatures) burst(500 + c.holder.position.x * S, c.holder.position.y * S, 0xffd34d, look && look.richParticles ? 18 : 5, 3.2);
-  if (!reducedMotion) shake = Math.min(0.35, shake + 0.12);
+  cheer = 1;
+  for (const c of creatures) burst(500 + c.holder.position.x * S, c.holder.position.y * S, 0xffd34d, look && look.richParticles ? 28 : 16, 2.0, 3.6);
+  if (!reducedMotion) shake = Math.min(0.35, shake + 0.16);
 }
 
 /** The browser build's fitShadow: the key light's ortho box tight around the page slab. */
@@ -827,11 +998,19 @@ export function update(dtIn: number, interp: number): void {
   time += dt;
   updateGhost();
   const still = reducedMotion;
+  if (cheer > 0) cheer = Math.max(0, cheer - dt / 1.15);
+  if (perk > 0) perk = Math.max(0, perk - dt / 0.28);
+  const hop = still || cheer <= 0 ? 1 : 1 + cheer * 0.48;
+  const perkK = still || perk <= 0 ? 1 : 1 + Math.sin(perk * Math.PI) * 0.2;
   for (const c of creatures) {
-    c.holder.position.y = c.baseY + (still ? 0 : Math.sin(time / 0.6 + c.phase) * 0.035);
-    if (c.halo.visible) {
+    c.body.scale.setScalar(hop * perkK);
+    c.holder.position.y = c.baseY + (still ? 0 : Math.sin(time / 0.6 + c.phase) * 0.035) + (still ? 0 : cheer * 0.38);
+    const showHalo = (cheer > 0 && !still) || (!!look && look.detailed);
+    c.halo.visible = showHalo;
+    if (showHalo) {
       const pulse = still || !look || !look.animated ? 1 : 1 + Math.sin(time / 0.9 + c.phase) * 0.06;
-      c.halo.scale.setScalar(c.haloBase * pulse);
+      const cheerK = cheer > 0 && !still ? 1.4 + cheer * 1.3 : 1;
+      c.halo.scale.setScalar(c.haloBase * pulse * cheerK);
     }
   }
   const flashing = creatures.some((c) => time < c.flashUntil);
@@ -846,6 +1025,12 @@ export function update(dtIn: number, interp: number): void {
   // storm playback between fixed steps
   if (playback && !playback.done) placeHazards(playback.tick + Math.max(0, Math.min(1, interp)), 0);
   if (!still) for (const rec of activeHazards.values()) rec.mesh.rotation.z += dt * 2.4;
+  for (const s of splashes) {
+    if (s.life <= 0) continue;
+    s.life = Math.max(0, s.life - dt / 0.42);
+    if (s.life === 0) { s.mesh.visible = false; continue; }
+    s.mesh.scale.setScalar(0.28 + (1 - s.life) * 0.22);
+  }
   // dust: slow rise with a lazy sideways sway, wrapping at the top
   if (dust && dust.visible && look) {
     for (let i = 0, n = look.budget.dust; i < n; i++) {
@@ -869,7 +1054,7 @@ export function update(dtIn: number, interp: number): void {
       p.x += p.vx * dt; p.y += p.vy * dt; p.z += p.vz * dt;
       if (p.z < 0.05) { p.z = 0.05; p.vz *= -0.4; }
       p.rx += dt * 5; p.ry += dt * 4;
-      const k = Math.max(0.001, 1 - p.life / p.maxLife);
+      const k = Math.max(0.001, (1 - p.life / p.maxLife) * p.size);
       _q.setFromEuler(_e.set(p.rx, p.ry, 0));
       sparks.setMatrixAt(i, _m4.compose(_v.set(p.x, p.y, p.z), _q, _s.set(k, k, k)));
     }

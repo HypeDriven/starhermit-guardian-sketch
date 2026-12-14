@@ -193,7 +193,55 @@
       emitters: [gale(40, 64, 1, { every: 58, count: 4 }), gale(40, 120, 1, { every: 62, count: 4, start: 24 }),
                  gale(40, 176, 1, { every: 66, count: 3, start: 48 }), rain(520, { every: 44, count: 7 })],
       obstacles: [], ink: { budget: 560, maxStrokes: 4, thickness: 12 }, simTicks: 360,
-      intro: 'Three gust lanes plus rain. No hints in the alley.' })
+      intro: 'Three gust lanes plus rain. No hints in the alley.' }),
+    ch({ id: 'c7', name: 'Closed Loop', seed: 507, theme: 'graphite', closedLoop: true,
+      creatures: [wisp(500)],
+      emitters: [rain(500, { every: 38 }), gale(40, 112, 1, { every: 75, count: 4 }),
+                 gale(960, 112, -1, { every: 75, count: 4, start: 26 })],
+      obstacles: [], ink: { budget: 810, maxStrokes: 1, thickness: 12 }, simTicks: 360,
+      intro: 'Draw one loop around Wisp. Bring the end back to the start to seal it.' }),
+    ch({ id: 'c8', name: 'Swing Door', seed: 508, theme: 'tide',
+      creatures: [wisp(500)],
+      emitters: [gale(40, 130, 1, { every: 66, count: 5 }), gale(960, 130, -1, { every: 66, count: 5, start: 33 })],
+      obstacles: [ledge(380, 300, 620, 300)],
+      ink: { budget: 420, maxStrokes: 2, thickness: 12, kinds: ['hinge'] }, simTicks: 360,
+      mechanics: { undo: true, hint: false },
+      intro: 'Hinge ink is pinned where you start the line, and its loose end swings. Hang a door on each side.' }),
+    ch({ id: 'c9', name: 'Rope Catch', seed: 509, theme: 'graphite',
+      creatures: [wisp(500)],
+      emitters: [slinger(60, 600, 500, 120, { count: 5, start: 20, every: 60 }), slinger(940, 600, 500, 120, { count: 5, start: 50, every: 60 })],
+      obstacles: [ledge(440, 300, 560, 300)],
+      ink: { budget: 460, maxStrokes: 2, thickness: 12, kinds: ['rope'] }, simTicks: 360,
+      mechanics: { undo: true, hint: false },
+      intro: 'Rope ink hangs from the first point you touch and catches what it meets.' }),
+    ch({ id: 'c10', name: 'Rocket Nudge', seed: 510, theme: 'ember',
+      creatures: [wisp(500)],
+      emitters: [rain(500, { every: 36, count: 5 }), slinger(940, 560, 500, 90, { count: 5, start: 60, every: 64 })],
+      obstacles: [ledge(380, 330, 620, 330)],
+      ink: { budget: 300, maxStrokes: 2, thickness: 12, kinds: ['rocket'] }, simTicks: 360,
+      mechanics: { undo: true, hint: false },
+      intro: 'Rocket ink lights after a moment and flies along its line, nudging a hazard aside.' }),
+    ch({ id: 'c11', name: 'Star Slide', seed: 511, theme: 'bloom',
+      creatures: [wisp(230, { y: 419 })], goal: { x: 800, y: 36, r: 38 },
+      emitters: [rain(560, { every: 60, count: 5 })],
+      obstacles: [ledge(100, 380, 330, 380)],
+      ink: { budget: 480, maxStrokes: 2, thickness: 12 }, simTicks: 360,
+      mechanics: { undo: true, hint: false },
+      intro: 'Wisp must reach the gold star. Slide it there with ink, and keep the rain off.' }),
+    ch({ id: 'c12', name: 'Star Swing', seed: 512, theme: 'tide',
+      creatures: [wisp(230, { y: 419 })], goal: { x: 800, y: 36, r: 38 },
+      emitters: [rain(600, { every: 60, count: 5 })],
+      obstacles: [ledge(100, 380, 330, 380)],
+      ink: { budget: 400, maxStrokes: 2, thickness: 12, kinds: ['hinge'] }, simTicks: 420,
+      mechanics: { undo: true, hint: false },
+      intro: 'Swing a hinged flap into Wisp and send it to the star.' }),
+    ch({ id: 'c13', name: 'Star Rocket', seed: 513, theme: 'night',
+      creatures: [wisp(200, { y: 419 })], goal: { x: 850, y: 36, r: 38 },
+      emitters: [rain(620, { every: 60, count: 5 })],
+      obstacles: [ledge(100, 380, 330, 380)],
+      ink: { budget: 340, maxStrokes: 2, thickness: 12, kinds: ['rocket', 'wall'] }, simTicks: 420,
+      mechanics: { undo: true, hint: false },
+      intro: 'Aim a rocket at Wisp, or mix it with a wall. Land on the star.' })
   ];
 
   // ---------- practice presets (unranked; seed chosen at setup) ----------
@@ -255,6 +303,75 @@
       intro: 'A twelve-second escalating tempest. Survive whole — or score on endurance and blocks. Ranked.'
     };
   }
+
+  // ---------- storms you place, and the codes that share them ----------
+  // A storm is a wisp, a few hazards and an ink budget, written as a short code:
+  // GS1.<ink/50>.<wisp x/10>.<hazards>~<check>   e.g. GS1.12.50.d44p91e60~7k2
+  // where each hazard is its letter (d rain, p pebbles, e embers, g gale) and x/10.
+  var STORM_KINDS = { d: 'drop', p: 'pebble', e: 'ember', g: 'gale' };
+  var STORM_LIMITS = { hazards: 6, inkMin: 200, inkMax: 800, xMin: 80, xMax: 920 };
+  function stormSpec(spec) {
+    if (!spec || typeof spec !== 'object' || !Array.isArray(spec.hazards)) return null;
+    var cx = Math.round(spec.cx / 10) * 10, budget = Math.round(spec.budget / 50) * 50;
+    if (!isFinite(cx) || !isFinite(budget)) return null;
+    var hz = [];
+    for (var i = 0; i < spec.hazards.length; i++) {
+      var h = spec.hazards[i];
+      if (!h || !STORM_KINDS[h.t] || !isFinite(h.x)) return null;
+      hz.push({ t: h.t, x: Math.max(STORM_LIMITS.xMin, Math.min(STORM_LIMITS.xMax, Math.round(h.x / 10) * 10)) });
+    }
+    if (hz.length < 1 || hz.length > STORM_LIMITS.hazards) return null;
+    return { cx: Math.max(STORM_LIMITS.xMin, Math.min(STORM_LIMITS.xMax, cx)),
+             budget: Math.max(STORM_LIMITS.inkMin, Math.min(STORM_LIMITS.inkMax, budget)), hazards: hz };
+  }
+  function stormBody(spec) {
+    return 'GS1.' + (spec.budget / 50) + '.' + (spec.cx / 10) + '.' +
+      spec.hazards.map(function (h) { return h.t + (h.x / 10); }).join('');
+  }
+  function encodeStorm(spec) {
+    var sp = stormSpec(spec);
+    if (!sp) return null;
+    var body = stormBody(sp);
+    return body + '~' + (RNG.hashString(body) % 46656).toString(36);
+  }
+  function decodeStorm(code) {
+    if (typeof code !== 'string') return null;
+    var m = /^\s*(GS1\.(\d{1,2})\.(\d{1,3})\.((?:[dpeg]\d{1,3}){1,6}))~([0-9a-z]{1,3})\s*$/.exec(code.toLowerCase().replace(/^gs1/, 'GS1'));
+    if (!m || (RNG.hashString(m[1]) % 46656).toString(36) !== m[5]) return null;
+    var hz = [], re = /([dpeg])(\d{1,3})/g, r;
+    while ((r = re.exec(m[4]))) hz.push({ t: r[1], x: Number(r[2]) * 10 });
+    var spec = stormSpec({ cx: Number(m[3]) * 10, budget: Number(m[2]) * 50, hazards: hz });
+    return spec && encodeStorm(spec) === code.trim().toLowerCase().replace(/^gs1/, 'GS1') ? spec : null;
+  }
+  function makeCustom(spec) {
+    var sp = stormSpec(spec), code = sp && encodeStorm(sp);
+    if (!code) return null;
+    var emitters = sp.hazards.map(function (h, i) {
+      var left = h.x < 500, start = 20 + i * 24;
+      if (h.t === 'd') return rain(h.x, { every: 44, count: 7, start: start });
+      if (h.t === 'e') return ember(h.x, { every: 52, count: 5, start: start });
+      if (h.t === 'g') return gale(left ? 40 : 960, 110, left ? 1 : -1, { every: 76, count: 4, start: start });
+      return slinger(left ? 60 : 940, 600, sp.cx, 300, { count: 4, start: start, every: 66 });
+    });
+    return {
+      id: 'custom-' + code, version: CONTENT_VERSION, kind: 'custom', name: 'Your storm',
+      seed: RNG.hashString(code) >>> 0,
+      world: { w: 1000, h: 700, gravity: 1400 },
+      creatures: [wisp(sp.cx)], emitters: emitters, obstacles: [],
+      ink: { budget: sp.budget, maxStrokes: 4, thickness: 12 },
+      simTicks: 360, par: pars(emitters, 360, sp.budget),
+      mechanics: { undo: true, hint: true },
+      intro: 'A storm somebody placed. Same ink rules as every page.'
+    };
+  }
+
+  // Storms on the shelf from the start: the same placed storms any player can make.
+  var SHELF_PICKS = [
+    { name: 'Cloudburst', spec: { cx: 500, budget: 600, hazards: [{ t: 'd', x: 420 }, { t: 'd', x: 500 }, { t: 'd', x: 580 }] } },
+    { name: 'Crossfire Alley', spec: { cx: 500, budget: 650, hazards: [{ t: 'p', x: 90 }, { t: 'p', x: 910 }, { t: 'd', x: 500 }] } },
+    { name: 'Ember Rain', spec: { cx: 460, budget: 650, hazards: [{ t: 'e', x: 400 }, { t: 'e', x: 540 }, { t: 'd', x: 470 }] } },
+    { name: 'Gale Corner', spec: { cx: 600, budget: 600, hazards: [{ t: 'g', x: 80 }, { t: 'd', x: 600 }, { t: 'p', x: 910 }] } }
+  ].map(function (p) { return { name: p.name, code: encodeStorm(p.spec) }; });
 
   // ---------- daily ----------
   // One immutable ruleset per UTC day, derived purely from the date string.
@@ -376,6 +493,12 @@
     PRACTICE: PRACTICE,
     makePractice: makePractice,
     makeStorm: makeStorm,
+    STORM_LIMITS: STORM_LIMITS,
+    stormSpec: stormSpec,
+    encodeStorm: encodeStorm,
+    decodeStorm: decodeStorm,
+    makeCustom: makeCustom,
+    SHELF_PICKS: SHELF_PICKS,
     ACHIEVEMENTS: ACHIEVEMENTS,
     dailyConfig: dailyConfig,
     utcDateString: utcDateString,

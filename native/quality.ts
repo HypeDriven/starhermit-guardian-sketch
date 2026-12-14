@@ -12,7 +12,7 @@
 // the frame-rate limit and readout. The per-category overrides of the old
 // panel are not offered (the runtime's Options choose a level).
 import { levelSettings, type GraphicsLevel, type LevelSettings, type QualityTier } from "starhermit:engine";
-import type { AntialiasMode } from "starhermit:scene";
+import { renderer, type AntialiasMode } from "starhermit:scene";
 
 export type Preset = QualityTier;
 export interface Budget {
@@ -76,7 +76,10 @@ export function lookFor(s: LevelSettings = levelSettings()): Look {
   const b = { ...BUDGETS[preset] };
   // Sparks and dust grow with the level's particle budget above the tier's anchor, at most 4×.
   const k = Math.min(4, s.particles / levelSettings(ANCHOR[preset]).particles);
-  b.wood = Math.min(b.wood, s.maxTextureSize);
+  // File images fit themselves (host API 1.62). The desk wood is a CanvasTexture,
+  // which the fitter leaves whole, so hold it to the level and to the device.
+  const deviceSide = renderer.capabilities?.maxTextureSize;
+  b.wood = Math.min(b.wood, s.maxTextureSize, deviceSide && deviceSide > 0 ? deviceSide : 4096);
   b.sparks = Math.min(row.richParticles ? SPARK_CAP.high : SPARK_CAP.low, Math.round(b.sparks * k));
   b.dust = Math.min(DUST_MAX, Math.round(b.dust * k));
   return {

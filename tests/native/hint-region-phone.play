@@ -1,0 +1,23 @@
+# viewport 390x844@3
+until 300 =Guardian Sketch
+frames 45
+touch =▶ Play
+until 120 =Start
+frames 8
+touch =Start
+until 120 520 ink
+frames 10
+touch =Hint
+until 360 =Show shield
+expect 520 ink
+save hint-region
+frames 12
+touch =Show shield
+until 120 =Hint
+expect 520 ink
+save hint-shield
+frames 12
+touch =Release
+until 480 Hit at
+expect =Retry
+save hint-without-ink

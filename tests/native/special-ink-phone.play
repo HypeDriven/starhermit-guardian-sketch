@@ -1,0 +1,62 @@
+# Special ink: Swing Door offers hinge ink only; Star Slide has a gold star, so a
+# bare release ends with the wisp missing it; Star Rocket offers two inks to pick.
+until 300 Guardian Sketch
+frames 100
+click Challenges
+until 60 Swing Door
+frames 20
+expect Rocket Nudge
+expect Star Slide
+click Swing Door
+until 60 Ink types: Hinge
+frames 10
+click Start
+until 60 420 ink
+frames 20
+save hinge
+key KeyP 1
+until 60 Quit to title
+click Quit to title
+until 60 Tempest Stand
+frames 10
+click Challenges
+until 60 Star Slide
+frames 20
+swipe 50% 80% 50% 20% 15
+frames 20
+click Star Slide
+until 60 Reach the gold star to win
+frames 10
+click Start
+until 60 Guide Wisp onto the star
+frames 20
+save star
+key KeyR 1
+until 900 Wisp missed the star
+frames 20
+expect Retry
+save missed
+click Retry
+until 60 Guide Wisp onto the star
+key KeyP 1
+until 60 Quit to title
+click Quit to title
+until 60 Tempest Stand
+frames 10
+click Challenges
+until 60 Star Rocket
+frames 20
+swipe 50% 80% 50% 10% 15
+frames 5
+swipe 50% 80% 50% 10% 15
+frames 20
+click Star Rocket
+until 60 Ink types: Rocket, Wall
+frames 10
+click Start
+until 60 340 ink
+frames 20
+expect Rocket
+click =Wall
+frames 10
+save tools

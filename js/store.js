@@ -36,6 +36,7 @@
       challengeBest: {},       // challengeId -> score
       dailiesDone: {},         // dateStr -> score
       stormBest: 0,
+      shelf: [],               // [{code}] storms placed or added by this player
       achievements: {},        // key -> unlockedAtMs
       stats: { rounds: 0, saves: 0, hazardsBlocked: 0, inkSpent: 0,
                bestClearance: 0, playMs: 0 },
@@ -47,6 +48,17 @@
     var h = 0x811c9dc5;
     for (var i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 0x01000193); }
     return (h >>> 0).toString(36);
+  }
+
+  var SHELF_MAX = 12;
+  function cleanShelf(list) {
+    var out = [], seen = {};
+    (Array.isArray(list) ? list : []).forEach(function (e) {
+      if (e && typeof e.code === 'string' && e.code.length <= 60 && /^GS1\.[0-9]+\.[0-9]+\.[dpeg0-9]+~[0-9a-z]+$/.test(e.code) && !seen[e.code] && out.length < SHELF_MAX) {
+        seen[e.code] = true; out.push({ code: e.code });
+      }
+    });
+    return out;
   }
 
   function migrate(doc) {
@@ -65,6 +77,7 @@
     if (!doc.settings.graphics || typeof doc.settings.graphics !== 'object') doc.settings.graphics = {};
     doc.progress = Object.assign(defaultProgress(), doc.progress || {});
     doc.progress.stats = Object.assign(defaultProgress().stats, doc.progress.stats || {});
+    doc.progress.shelf = cleanShelf(doc.progress.shelf);
     return doc;
   }
 
@@ -146,6 +159,7 @@
       challengeBest: maxMap(r.challengeBest, l.challengeBest),
       dailiesDone: maxMap(r.dailiesDone, l.dailiesDone),
       stormBest: Math.max(r.stormBest || 0, l.stormBest || 0),
+      shelf: cleanShelf((l.shelf || []).concat(r.shelf || [])),
       achievements: ach,
       stats: maxMap(r.stats, l.stats),
       cosmetics: l.cosmetics || r.cosmetics

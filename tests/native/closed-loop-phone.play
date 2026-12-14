@@ -1,0 +1,44 @@
+# viewport 390x844
+until 300 =Guardian Sketch
+frames 40
+touch =Challenges
+until 120 =Challenges
+frames 12
+touch =Closed Loop
+until 120 =Start
+expect Bring the end back to the start to seal it.
+frames 12
+touch =Start
+until 120 810 ink
+frames 10
+key KeyR 1
+until 90 Draw one closed loop with no crossings
+hold ArrowDown
+frames 13
+release ArrowDown
+hold ArrowLeft
+frames 6
+release ArrowLeft
+frames 2
+key Space 1
+hold ArrowRight
+frames 12
+release ArrowRight
+hold ArrowDown
+frames 9
+release ArrowDown
+hold ArrowLeft
+frames 12
+release ArrowLeft
+hold ArrowUp
+frames 9
+release ArrowUp
+save loop-draft
+until 45 Loop ready
+save loop-ready
+key Space 1
+until 90 0 strokes
+frames 8
+touch =Release
+until 500 Saved!
+save closed-loop-win

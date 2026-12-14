@@ -1,0 +1,41 @@
+# viewport 390x844@3
+until 300 =Guardian Sketch
+frames 45
+touch =▶ Play
+until 120 =Start
+frames 8
+touch =Start
+until 120 520 ink
+frames 10
+hold ArrowDown
+frames 13
+release ArrowDown
+hold ArrowLeft
+frames 11
+release ArrowLeft
+frames 2
+key Space 1
+until 20 Stroke too short
+hold ArrowRight
+frames 23
+release ArrowRight
+frames 2
+key Space 1
+until 120 170 ink · 2 strokes
+touch =Release
+until 500 Saved!
+frames 25
+touch =Keep shield
+until 90 Shield kept on this device
+frames 12
+touch =Back
+until 120 =Watch saved shield
+frames 10
+touch =Watch saved shield
+until 120 =Skip ⏩
+save saved-shield-in-storm
+frames 15
+touch =Skip ⏩
+until 120 =Watch saved shield
+expect Journey stars:
+save saved-shield-title
