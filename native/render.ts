@@ -434,6 +434,8 @@ function disposeTree(g: Group | null): void {
 /** Rebuilds every object for the current look, theme and level (strokes re-tessellate from their points). */
 function rebuild(): void {
   if (!look) return;
+  if (sparks) sparks.dispose();
+  sparks = null;
   disposeTree(root);
   disposeTree(ghostGroup);
   root = null; ghostGroup = null; ghostMesh = null; creatures = []; activeHazards.clear(); liveChains = []; liveRockets = []; star = null;

@@ -1,6 +1,6 @@
 # Guardian Sketch — running game design document
 
-**Status:** implemented on StarHermit 1.62.0 (host API 1.62).
+**Status:** implemented on StarHermit 1.71.0 (host API 1.70).
 
 ## 1. Overview
 
@@ -19,7 +19,7 @@ File map (everything that ships or matters):
 
 | Path | Responsibility |
 |---|---|
-| `starhermit.txt` | Manifest: `launch=index.html`, `engine.api=1`, `engine.entry=native/main.ts`, `engine.version=1.62.0`, `engine.minor=62`, capabilities `platform,storage,clipboard`, `server=score-script.js`, the actions (`control.*`, `engine.gamepad.*`, `engine.group.*`) |
+| `starhermit.txt` | Manifest: `launch=index.html`, `engine.api=1`, `engine.entry=native/main.ts`, `engine.version=1.71.0`, `engine.minor=70`, capabilities `platform,storage,clipboard`, `server=score-script.js`, the actions (`control.*`, `engine.gamepad.*`, `engine.group.*`) |
 | `index.html`, `starhermit-files.json` | The engine's web loader and file index, written by `npm run package` (`starhermit package --web .`); never edited by hand |
 | `native/main.ts` | Entry: app state (title → setup → drawing ⇄ paused → storm ⇄ paused → results), the command log and state hashes, undo by replay, pointer / touch / keyboard-pen / gamepad input, storm cues, progression, stars, bests, achievements, local board, posting scores, lessons, toasts, captions, the board state panel; time by fixed steps (60 a second) |
 | `native/screens.ts` | Every screen and dialog in `starhermit:ui`, layouts by window size |
@@ -263,7 +263,7 @@ Manifest `starhermit.txt` as in section 1. All platform traffic is the runtime's
 - **Determinism and replay:** fixed 60 Hz step, integer stroke points, `atMs` from fixed steps quantised to 100 ms, canonical hashing with `trace`/`events` excluded. The session keeps `commands[]` and `stateHashes[]`; undo replays them.
 - **Trace playback:** one trace tick per fixed step, hazards interpolated between trace frames by the render interpolation, events fired by tick; Skip and natural completion both land on the last frame and flush the events before the results.
 - **Persistence:** the engine save (progress); `guardiansketch.leaderboards.v1` (≤ 400 local entries), `guardiansketch.playername` and `guardiansketch.board-id` in the device storage.
-- **Rendering:** materials and objects are rebuilt when the look, theme or contrast changes (strokes re-tessellate from their points); sparks are one instanced mesh; the ghost tube is rebuilt at most once a frame.
+- **Rendering:** materials and objects are rebuilt when the look, theme or contrast changes (strokes re-tessellate from their points); sparks are one instanced mesh, disposed when a rebuild replaces it; the ghost tube is rebuilt at most once a frame.
 
 ## 14. Testing and acceptance criteria
 
@@ -318,9 +318,9 @@ The string tables include complete regional variants for `fr-BE`, `de-BE`, `en-S
 
 <!-- regional-localization:end -->
 
-## Engine 1.62.0
+## Engine 1.71.0
 
-Browser play uses the StarHermit 1.62.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
+Browser play uses the StarHermit 1.71.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
 
 No `engine.limits` line is set, so gpu, mesh, image, heap and instance budgets follow the device and the graphics level in play, held to the level detection recommends. Choosing a higher level in Options changes that level's settings and not those budgets. Sparks and dust stay inside the standing instance cap, so the manifest does not raise `engine.limits.instances` or the gpu, mesh, image or heap ceilings. Texture fitting stays on. File images, including the paper grain, drop top mip levels to the level's side cap (1,024 at quantum, 2,048 at atomic and molecular, the full image from cellular up). The desk wood and the soft disc are canvas textures, which the fitter leaves whole, so the wood is held to the level's largest texture and to `renderer.capabilities.maxTextureSize`. The desk-lamp key uses contact-hardening shadows (`shadow.penumbra`) when the level draws shadows, so ink sits sharp on the page and softens as it lifts. The page is drawn with a pen, not tilt, so `deviceOrientation` is unused. Rain, pebbles, embers and gales are gameplay meshes, not `starhermit:weather`. Ink is a freeform Catmull-Rom tube on the page, not a ground run, and there is no room grid, model catalog or long search list. Lens flare and near-field bokeh stay off so the paper is not bloomed or blurred.
 
