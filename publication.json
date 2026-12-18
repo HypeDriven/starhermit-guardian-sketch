@@ -12,7 +12,7 @@
     "metadataSource": "starhermit.txt",
     "createdAt": "2026-09-01T07:01:03.827316+00:00",
     "coverArtSource": "manifest",
-    "coverArtUpdatedAt": "2026-12-17T14:36:03.721854+00:00",
+    "coverArtUpdatedAt": "2026-12-18T16:44:24.989148+00:00",
     "submittedByUserId": "2712e04e-461b-4d23-81ae-e40b429128a8",
     "submittedByUsername": "starhermit",
     "hosting": {
@@ -22,9 +22,9 @@
       "pinnedCommitSha": null,
       "deployedCommitSha": null,
       "deployError": null,
-      "deployedAt": "2026-12-17T14:36:03.699569+00:00",
+      "deployedAt": "2026-12-18T16:44:24.973955+00:00",
       "externalLaunchUrl": null,
-      "engineVersion": "1.71.0",
+      "engineVersion": "1.72.0",
       "deployWarning": null
     },
     "description": "Draw protective ink barriers to shield a glowing paper creature from an incoming storm.",
@@ -36,10 +36,10 @@
     "links": [],
     "isDisabled": false
   },
-  "publishedAt": "2026-12-17T14:36:04.009Z",
-  "sourceCommit": "554a853124a435d5658071c01d46c2600f00dc5a",
-  "bytesReceived": 2965640,
-  "archiveSha256": "2319b9513b19d85f285907ded7ad63ee5bfc8123dab46b7572d2a10e8afb9e31",
+  "publishedAt": "2026-12-18T16:44:25.183Z",
+  "sourceCommit": "46c0b042b9a717c5c56dc479ddb7ab35beed6987",
+  "bytesReceived": 2965553,
+  "archiveSha256": "06fa480611e3e3311b2f83b6c8eae90980379dc1da4ad4094e77a86eab71aeb9",
   "indexSha256": "7ca3e18593dff256bb6bb8a08458faa148337adc1f1324e347738fde70cba81d",
   "result": {
     "staged": false,
@@ -48,10 +48,10 @@
     "clientPublished": true,
     "serverImageLoaded": false,
     "imageDigest": null,
-    "bytesReceived": 2965640,
+    "bytesReceived": 2965553,
     "mode": "replace",
     "filesRemoved": 0,
-    "engineVersion": "1.71.0",
+    "engineVersion": "1.72.0",
     "deployWarning": null
   },
   "liveVerification": {
